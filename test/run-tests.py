@@ -93,13 +93,16 @@ def runtime(socket_url, modern=False):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--socket-url", type=Path, default=ROOT.parent / "Squeezify/upstream/squeezeplay/src/luasocket-2.0.2/src/url.lua")
+    parser.add_argument("--stock-playback", type=Path, help="Optional official Playback.lua for the underrun recovery cross-check")
     args = parser.parse_args()
     if not args.socket_url.is_file():
         parser.error("Provide the LuaSocket 2.x pure Lua URL module with --socket-url")
     os.chdir(ROOT)
     tests = sorted((ROOT / "test").glob("*test.lua"))
     for test in tests:
-        lua = runtime(args.socket_url, modern=test.name in {"podcast-playback-test.lua", "standby-playback-test.lua", "standby-recovery-test.lua"})
+        lua = runtime(args.socket_url, modern=test.name in {"podcast-playback-test.lua", "standby-playback-test.lua", "standby-recovery-test.lua", "underrun-recovery-test.lua"})
+        if args.stock_playback and test.name == "underrun-recovery-test.lua":
+            lua.globals()[b"underrun_stock_path"] = str(args.stock_playback.resolve()).replace("\\", "/").encode()
         lua.execute(test.read_bytes())
         print("PASS", test.name, flush=True)
     print(f"{len(tests)} Lua suites passed")

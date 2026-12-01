@@ -231,8 +231,12 @@ end
 
 function StreamPlayer:_audioRecoveryTick()
 	if self:_standbyFence() then return end
-    if self.ownership and not self.ownership:canStart() then return false end
-	if not self.playbackActive or self.intentionalStop or self.paused then
+	if self.ownership and not self.ownership:canStart() then
+		self:_resetAudioRecovery()
+		return false
+	end
+	if not self.playbackActive or self.intentionalStop or self.paused or
+		self.pendingStation or self.reconnectTimer then
 		self:_resetAudioRecovery()
 		return
 	end
@@ -871,6 +875,15 @@ function StreamPlayer:_installHooks(playback)
 	slimproto.send = function(proto, packet, force)
         if retiredOwnershipHook() then return end
 		local opcode = type(packet) == "table" and packet.opcode or nil
+		if self.hookedPlayback == playback and self.ownsPlayback and self.playbackActive and
+			not self.paused and not self.intentionalStop and
+			opcode == "STAT" and packet.event == "STMo" and not playback.sentOutputUnderrunEvent then
+			-- Stock Playback auto-pauses, sends STMo, then sets this marker.
+			-- A fresh auto-pause rearms recovery even if our timer missed the
+			-- healthy interval. _reconnect resends STMo with the marker set;
+			-- that is still the same episode and must not rearm the latch.
+			self:_resetAudioRecovery()
+		end
 		-- HELO is connection control, not standalone stream metadata. Suppressing
 		-- it makes both local sbbase and an external LMS time out the connection.
 		if opcode == "HELO" then
@@ -1097,14 +1110,17 @@ function StreamPlayer:pause()
     if self.ownership and not self.ownership:canStart() then return false end
     if not self.desiredStation or not self.desiredStation.episode then return self:stop() end
     if not self.playbackActive or self.paused then return end
-    self.paused=true;decode:pauseAudio(0)
+    self.paused=true;self:_resetAudioRecovery();decode:pauseAudio(0)
     self:_notifyState(self.desiredStation,"PAUSED",false)
 end
 
 function StreamPlayer:play()
     if self.ownership and not self.ownership:canStart() then return false end
     if self.paused and self.desiredStation and self.desiredStation.episode then
-        self.paused=false;decode:resumeAudio();self:_notifyState(self.desiredStation,"PLAYING",false);return true
+        self.paused=false;decode:resumeAudio();self.audioUnderrunRecovered=true
+        -- Explicit Play already resumed this episode; a stale marker must not
+        -- trigger a second resume before healthy audio or a new auto-pause.
+        self:_notifyState(self.desiredStation,"PLAYING",false);return true
     end
 	if self.desiredStation then
 		return self:start(self.desiredStation)
