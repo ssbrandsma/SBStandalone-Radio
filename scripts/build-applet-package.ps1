@@ -158,7 +158,7 @@ try {
     <applet name="StandaloneRadio" version="$(Escape-Xml $version)" target="baby" minTarget="7.7" maxTarget="*">
       <title lang="EN">Standalone Radio</title>
       <desc lang="EN">Standalone internet radio playback for Squeezebox Radio. LMS is only needed to install the applet.</desc>
-      <changes lang="EN">Recover each fresh audio underrun without repeated resume loops; preserve user pause, station changes and reconnect behavior.</changes>
+      <changes lang="EN">Wake soft power before playing a saved preset from standby; retain repeated-underrun recovery and playback controls.</changes>
       <creator>Sjoerd Brandsma</creator>
       <url>$(Escape-Xml $zipUrl)</url>
       <sha>$sha1</sha>
@@ -166,7 +166,7 @@ try {
     <applet name="StandaloneRadio" version="$(Escape-Xml $version)" target="fab4" minTarget="7.7" maxTarget="*">
       <title lang="EN">Standalone Radio</title>
       <desc lang="EN">Standalone internet radio playback for Squeezebox Touch. LMS is only needed to install the applet.</desc>
-      <changes lang="EN">Recover each fresh audio underrun without repeated resume loops; preserve user pause, station changes and reconnect behavior.</changes>
+      <changes lang="EN">Wake soft power before playing a saved preset from standby; retain repeated-underrun recovery and playback controls.</changes>
       <creator>Sjoerd Brandsma</creator>
       <url>$(Escape-Xml $zipUrl)</url>
       <sha>$sha1</sha>
@@ -174,7 +174,7 @@ try {
     <applet name="StandaloneRadio" version="$(Escape-Xml $version)" target="rg35xxh" minTarget="7.7" maxTarget="*">
       <title lang="EN">Standalone Radio</title>
       <desc lang="EN">Standalone internet radio playback for RG35XX H.</desc>
-      <changes lang="EN">Recover each fresh audio underrun without repeated resume loops; preserve user pause, station changes and reconnect behavior.</changes>
+      <changes lang="EN">Wake soft power before playing a saved preset from standby; retain repeated-underrun recovery and playback controls.</changes>
       <creator>Sjoerd Brandsma</creator>
       <url>$(Escape-Xml $zipUrl)</url>
       <sha>$sha1</sha>

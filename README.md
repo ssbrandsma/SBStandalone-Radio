@@ -87,6 +87,8 @@ With Extended Storage enabled, install Standalone Base **0.5.7 or newer**
 before Standalone Radio 0.9.9. Base fixes the stock installer's destination
 selection and ZIP extraction so the applet appears in the Home menu.
 
+Radio **0.9.22** wakes soft power before playing a saved preset from standby.
+
 Radio **0.9.21** fixes repeated-underrun recovery and retains immediate power-off handling, explicit Play resume,
 transport controls that respect other sources, and last-station persistence.
 Local Base synchronization avoids reconnect loops after a SqueezePlay restart.
