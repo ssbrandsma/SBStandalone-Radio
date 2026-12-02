@@ -104,11 +104,21 @@ applet._assignPreset=function() assigned=assigned+1 end
 applet.presetStore={getPreset=function() return nil end}
 assert(actions.set_preset_1()==EVENT_UNUSED and assigned==0)
 assert(actions.play_preset_1()==EVENT_UNUSED,"An unassigned preset must pass through")
+assert(jiveMain.state=="off","An unassigned preset must not wake the player")
 stream.ownsPlayback=true
 assert(actions.set_preset_1()==EVENT_CONSUME and assigned==1)
 stream.ownsPlayback=false
 local preset={id="preset"}
 applet.presetStore.getPreset=function() return preset end
-applet._playStation=function(_,station) assert(station==preset);selected=selected+1 end
-assert(actions.play_preset_1()==EVENT_CONSUME and selected==1)
+applet._playStation=function(_,station)
+    assert(station==preset)
+    assert(jiveMain.state=="on","Preset must wake soft power before starting playback")
+    selected=selected+1
+end
+for i=1,6 do
+    jiveMain.state="off"
+    assert(actions["play_preset_"..i]()==EVENT_CONSUME and selected==i)
+end
+jiveMain.state="on"
+assert(actions.play_preset_1()==EVENT_CONSUME and selected==7)
 print("Transport ownership, standby Play and physical IR ordering passed")
