@@ -828,6 +828,7 @@ function enableStandaloneMode(self)
 	local function playPreset(_, event, station)
 		if station then
 			_logInfo("preset action ", station.id)
+			if jiveMain:getSoftPowerState() == "off" then jiveMain:setSoftPowerState("on") end
 			self:_playStation(station)
 		else
 			return EVENT_UNUSED
