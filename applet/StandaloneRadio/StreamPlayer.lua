@@ -1,4 +1,4 @@
-local pairs, pcall, setmetatable, tonumber, tostring, type = pairs, pcall, setmetatable, tonumber, tostring, type
+local error, pairs, pcall, setmetatable, tonumber, tostring, type = error, pairs, pcall, setmetatable, tonumber, tostring, type
 local require = require
 local appletManager = appletManager
 local jiveMain = jiveMain
