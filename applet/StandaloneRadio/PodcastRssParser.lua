@@ -48,12 +48,19 @@ function M.duration(value)
  if seconds and seconds>=0 and seconds<=31*86400 then return math.floor(seconds*1000) end
 end
 local months={Jan=1,Feb=2,Mar=3,Apr=4,May=5,Jun=6,Jul=7,Aug=8,Sep=9,Oct=10,Nov=11,Dec=12}
+-- RFC 822 named zones (hours from UTC); "Z" and military letters other than Z stay unsupported.
+local zones={Z=0,EST=-5,EDT=-4,CST=-6,CDT=-5,MST=-7,MDT=-6,PST=-8,PDT=-7}
 function M.date(value)
- local d,mon,y,h,m,s,zone=tostring(value or ""):match("(%d%d?)%s+(%a%a%a)%s+(%d%d%d%d)%s+(%d%d):(%d%d):(%d%d)%s+([%+%-%w]+)")
+ -- RFC 822 allows optional seconds and 2-digit years.
+ local d,mon,y,h,m,s,zone=tostring(value or ""):match("(%d%d?)%s+(%a%a%a)%s+(%d+)%s+(%d%d):(%d%d):?(%d*)%s+([%+%-%w]+)")
+ if not y or (#y~=2 and #y~=4) or (s~="" and #s~=2) then return nil end
+ if #y==2 then y=(tonumber(y)<70 and 2000 or 1900)+tonumber(y) end
+ if s=="" then s=0 end
  mon=months[mon];d,y,h,m,s=tonumber(d),tonumber(y),tonumber(h),tonumber(m),tonumber(s)
  if not mon or not y or y<1970 or y>2200 or d<1 or d>31 or h>23 or m>59 or s>59 then return nil end
  local offset=0
- if zone~="GMT" and zone~="UTC" and zone~="UT" then
+ if zones[zone] then offset=zones[zone]*3600
+ elseif zone~="GMT" and zone~="UTC" and zone~="UT" then
   local sign,zh,zm=zone:match("^([%+%-])(%d%d)(%d%d)$")
   if not sign or tonumber(zh)>23 or tonumber(zm)>59 then return nil end
   offset=(tonumber(zh)*60+tonumber(zm))*60*(sign=="-" and -1 or 1)
