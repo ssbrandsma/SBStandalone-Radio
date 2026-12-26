@@ -235,6 +235,9 @@ function parse(xml, limits)
 	if #xml>(limits.bytes or 262144) then return nil,"OPML exceeds size limit" end
 	-- Reject DTDs/entities and bound the tree before LuaExpat allocates it.
 	-- This lexical pass creates no second XML tree and never resolves entities.
+	-- Expat also detects UTF-16/32 without a BOM; their ASCII markup contains
+	-- NUL bytes that would hide declarations from the byte search below.
+	if xml:find("%z") then return nil,"OPML UTF-16/32 or NUL bytes are unsupported" end
 	if xml:upper():find("<!DOCTYPE",1,true) or xml:upper():find("<!ENTITY",1,true) then return nil,"OPML DTDs are unsupported" end
 	local depth,count=0,0
 	for closing,name,tail in xml:gmatch("<(/?)([%w_:]+)([^>]-)>") do
