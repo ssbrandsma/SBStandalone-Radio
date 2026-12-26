@@ -123,6 +123,9 @@ function UrlTransport.parseHttp(url)
 	if type(url) ~= "string" then return nil, "URL required" end
 	local host, port, path = string.match(url, "^http://([^/:]+):?(%d*)(/.*)$")
 	if not host then return nil, "URL must be HTTP with a path" end
+	-- RequestHttp re-parses the path: it puts a fragment on the request line
+	-- and reads a leading "//" as a new authority that replaces the Host.
+	path = string.gsub(string.match(path, "^[^#]*"), "^//+", "/")
 	return { host = host, port = tonumber(port) or 80, path = path, url = url }
 end
 
