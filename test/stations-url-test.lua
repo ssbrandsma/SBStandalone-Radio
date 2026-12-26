@@ -24,6 +24,13 @@ assert(Stations.normalize({url="http://example.org/a/b?c"}).url == "http://examp
 for _, bad in ipairs({"http://example.org:80x", "http://", "ftp://example.org/", "http://exa mple.org/"}) do
     assert(not Stations.normalize({url=bad}), bad)
 end
+-- Nothing that reaches the raw request line may contain control characters.
+for _, bad in ipairs({"http://h/a\r\nHost: x\r\n\r\nGET /b", "http://h/a\nb", "http://h/a\tb", "http://h/a\0", "http://h/a\127"}) do
+    local station, err = Stations.normalize({url=bad})
+    assert(not station and err:find("control", 1, true), bad)
+end
+local spaced = assert(Stations.normalize({url="http://example.org/my stream.mp3?q=a b"}))
+assert(spaced.url == "http://example.org/my%20stream.mp3?q=a%20b" and spaced.path == "/my%20stream.mp3?q=a%20b")
 package.preload["jive.net.RequestHttp"] = function() return function() end end
 package.preload["jive.net.SocketHttp"] = function() return function() end end
 package.preload["applets.StandaloneRadio.Resolver"] = function() return {new=function() return {} end} end
@@ -36,5 +43,10 @@ local root = {schemaVersion=1, revision=1, stations={{id="bare", name="Bare", st
 local user = UserStations.new({path="/tmp/sr-test/stations.json", readFile=function() return "{}" end, decoder=function() return root end})
 local loaded = user:reload()
 assert(#loaded == 1 and loaded[1].url == "http://198.51.100.7:8000/" and loaded[1].path == "/")
+root = {schemaVersion=1, revision=2, stations={
+    {id="crlf", name="Split", streamUrl="http://h/a\r\nHost: x\r\n\r\nGET /b", enabled=true, order=1},
+    {id="space", name="Space", streamUrl="http://h/a b", enabled=true, order=2}}}
+loaded = user:reload()
+assert(#loaded == 1 and loaded[1].id == "space" and loaded[1].path == "/a%20b")
 
 print("Station URL validation passed")

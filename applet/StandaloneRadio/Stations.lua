@@ -17,15 +17,19 @@ end
 
 local function parseUrl(station)
 	if type(station.url) ~= "string" then return nil, "URL required" end
+	-- The path is written verbatim into the HTTP request line: never allow
+	-- CR/LF or other control characters from any station source.
+	if string.find(station.url, "%c") then return nil, "URL contains control characters" end
 	local url, scheme, host, port, path = splitUrl(station.url)
 	if not url then
 		return nil, "URL must be an HTTP or HTTPS URL with a path"
 	end
 
-	station.url = url
+	-- Literal spaces are invalid in a request target; send them as %20.
+	station.url = string.gsub(url, " ", "%%20")
 	station.host = host
 	station.port = (port == "" and (scheme == "https" and 443 or 80)) or tonumber(port)
-	station.path = path
+	station.path = string.gsub(path, " ", "%%20")
 	station.scheme = scheme
 	return true
 end
