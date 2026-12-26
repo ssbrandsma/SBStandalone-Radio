@@ -482,5 +482,73 @@ check("P-10 custom station icons are created", function()
 	assert(fetched == 1)
 end)
 
+check("preset saved popup keeps its default duration", function()
+	local shown
+	local saved = {}
+	for _, key in ipairs({
+		"_ensureComponents",
+		"streamPlayer",
+		"presetStore",
+		"logoCache",
+		"string",
+		"_refreshMenu",
+		"_showPopup",
+	}) do
+		saved[key] = applet[key]
+	end
+	--- Stub that reports the applet's components as ready.
+	---@return boolean ready Always true.
+	applet._ensureComponents = function()
+		return true
+	end
+	applet.streamPlayer = {
+		--- Stub that returns a fixed current station.
+		---@return table station Station with id, name and url.
+		getCurrentStation = function()
+			return { id = "p", name = "P", url = "http://example.com/p" }
+		end,
+	}
+	applet.presetStore = {
+		--- Stub that accepts every preset assignment.
+		---@return boolean saved Always true.
+		assign = function()
+			return true
+		end,
+		--- Stub that ignores logo updates.
+		updateLogo = function() end,
+	}
+	applet.logoCache = {
+		--- Stub that never fetches a logo.
+		ensure = function() end,
+	}
+	--- Stub localisation returning the preset-saved template.
+	---@return string text Template with a %d placeholder.
+	applet.string = function()
+		return "Saved to preset %d"
+	end
+	--- Stub that ignores menu refreshes.
+	applet._refreshMenu = function() end
+	--- Records the popup text and duration instead of showing a popup.
+	---@param _ table The applet (unused).
+	---@param text string Popup text.
+	---@param duration number|nil Display time in milliseconds.
+	applet._showPopup = function(_, text, duration)
+		shown = { text = text, duration = duration }
+	end
+	local ok, err = pcall(applet._assignPreset, applet, 3)
+	for key, value in pairs(saved) do
+		applet[key] = value
+	end
+	assert(ok, err)
+	assert(
+		shown and shown.text == "Saved to preset 3",
+		tostring(shown and shown.text)
+	)
+	assert(
+		shown.duration == nil,
+		"popup duration was " .. tostring(shown.duration)
+	)
+end)
+
 assert(#failures == 0, "failed: " .. table.concat(failures, ", "))
 print("Applet review regressions passed")
