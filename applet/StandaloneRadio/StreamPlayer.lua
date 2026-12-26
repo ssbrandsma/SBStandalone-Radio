@@ -870,6 +870,13 @@ function StreamPlayer:_installHooks(playback)
 
 		if self.desiredStation and not self.intentionalStop then
 			if self:_standbyFence() then return end
+			-- An error response is not audio: keep the backoff, do not report PLAYING.
+			local icyStatus = string.match(statusLine or "", "^ICY%s+(%d+)")
+			if (status and status >= 300) or (not status and icyStatus and icyStatus ~= "200") then
+				self.log:warn("StandaloneRadio: stream request failed; retrying")
+				self:_scheduleReconnect(self.desiredStation, self.generation)
+				return
+			end
 			self.playbackActive = true
 			self:_powerKeepaliveTick()
 			self.retryIndex = 1

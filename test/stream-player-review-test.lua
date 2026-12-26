@@ -143,6 +143,28 @@ check("B-04 control characters and spaces never reach the request line",function
     assert(log.connects[1].header:find("^GET /live%?x=1 HTTP/1%.0\r\nHost: radio%.test\r\n"))
 end)
 
+check("P-03 HTTP and ICY error responses are not PLAYING and back off",function()
+    for _,response in ipairs({"HTTP/1.0 503 Service Unavailable\r\n\r\n","ICY 401 Unauthorized\r\n\r\n",
+        "HTTP/1.1 404 Not Found\r\nContent-Type: text/html\r\n\r\n"}) do
+        local player,pb,log=fixture()
+        local station={id="busy",url="http://radio.test/live"}
+        play(player,station)
+        local delays={}
+        for attempt=1,4 do
+            pb:_streamHttpHeaders(response)
+            assert(last(log.states)~="PLAYING" and log.connected==0 and not player.playbackActive,response)
+            pb:_streamDisconnect(0,false)
+            assert(player.reconnectTimer,"failed response must retry")
+            delays[attempt]=player.reconnectTimer.delay
+            fire(player.reconnectTimer.delay);runTasks()
+        end
+        assert(delays[1]==2000 and delays[2]==5000 and delays[3]==10000 and delays[4]==30000,
+            "retries must back off: "..table.concat(delays,","))
+        pb:_streamHttpHeaders("ICY 200 OK\r\nContent-Type: audio/mpeg\r\n\r\n")
+        assert(last(log.states)=="PLAYING" and player.playbackActive and player.retryIndex==1)
+    end
+end)
+
 check("P-04 transport and DNS failures release ownership and the previous stream",function()
     for _,case in ipairs({{url="http://radio.test:8000"},{url="http://down.test/live",dns="down.test"}}) do
         local player,pb,log=fixture()
