@@ -1,6 +1,7 @@
 """Fixture tests with Lua 5.1 (Lupa), Expat and Jive's pure LuaSocket URL code.
 
 Install lupa, then: python test/run-tests.py [--socket-url path/to/socket/url.lua]
+The URL module defaults to the vendored LuaSocket 2.0.2 copy in test/vendor.
 No device, network, API account or native audio decoder is required.
 """
 import argparse
@@ -92,7 +93,7 @@ def runtime(socket_url, modern=False):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--socket-url", type=Path, default=ROOT.parent / "Squeezify/upstream/squeezeplay/src/luasocket-2.0.2/src/url.lua")
+    parser.add_argument("--socket-url", type=Path, default=ROOT / "test/vendor/luasocket-2.0.2/url.lua")
     parser.add_argument("--stock-playback", type=Path, help="Optional official Playback.lua for the underrun recovery cross-check")
     args = parser.parse_args()
     if not args.socket_url.is_file():
