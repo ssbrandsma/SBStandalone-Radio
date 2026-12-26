@@ -29,6 +29,10 @@ local candidates,candidateErr=Client.streamCandidates("http://example.com/tune",
 assert(not candidates and candidateErr:find("UTF-16",1,true),tostring(candidateErr))
 assert(not parse(doc(string.rep('<outline/>',20)),{nodes=10}))
 assert(not parse(doc(string.rep('<outline>',40)..string.rep('</outline>',40))))
+-- A quoted ">" must not hide nesting from the depth limit.
+local _,deepErr=parse(doc(string.rep('<outline text="/>">',40)..string.rep('</outline>',40)))
+assert(deepErr and deepErr:find("nesting",1,true),tostring(deepErr))
+assert(parse(doc(string.rep('<outline text="/>">',29)..string.rep('</outline>',29))))
 assert(not parse(doc('<outline/>'),{bytes=8}))
 assert(not parse('<opml><head><status>403</status></head><body/></opml>'))
 local f=assert(io.open('test/fixtures/opml/tunein-search.opml','rb'));local search=assert(parse(f:read('*a')));f:close()

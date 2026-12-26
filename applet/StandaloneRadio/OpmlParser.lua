@@ -257,6 +257,16 @@ function parse(xml, limits)
 	if not tree then
 		return nil, "Invalid OPML XML: " .. tostring(err)
 	end
+	-- The lexical pass above can undercount depth (">" inside quoted
+	-- attributes); enforce the limit on the real tree, bounded by the node limit.
+	local function deepest(node,level)
+		local result=level
+		for _,child in ipairs(node) do
+			if type(child)=="table" then local d=deepest(child,level+1);if d>result then result=d end end
+		end
+		return result
+	end
+	if deepest(tree,1)>(limits.depth or 32) then return nil,"OPML exceeds nesting limit" end
 	if localName(tree.tag) ~= "opml" then
 		return nil, "OPML response root is not OPML"
 	end
