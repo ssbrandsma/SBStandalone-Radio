@@ -126,6 +126,29 @@ local function check(name,run)
     if not ok then failures[#failures+1]=name end
 end
 
+check("P-05 a failed station does not adopt the next native stream",function()
+    local player,pb,log=fixture()
+    probes[1]={status=200,headers={["Content-Type"]="text/html"}}
+    player:start({id="hls",url="http://radio.test/live.m3u8",hls=true});runTasks()
+    assert(last(log.states)=="FAILED" and not player.ownsPlayback)
+    -- Base/LMS now starts its own stream through stock strm.
+    pb.stream={}
+    pb:_streamHttpHeaders("HTTP/1.0 200 OK\r\nContent-Type: audio/mpeg\r\nicy-metaint: 8192\r\n\r\n")
+    assert(last(log.states)=="FAILED" and log.connected==0 and not player.playbackActive)
+    pb.slimproto:send({opcode="META",data="StreamTitle='x';"})
+    pb:_streamDisconnect(0,false)
+    assert(not player.reconnectTimer and not player.ownsPlayback,"native stream end restarted the failed station")
+end)
+
+check("P-06 native redirects before Radio has ever played are left to LMS",function()
+    local player,pb,log=fixture()
+    fire(30000) -- watchdog installs hooks at boot
+    assert(player.hookedPlayback==pb)
+    pb.stream={}
+    pb:_streamHttpHeaders("HTTP/1.1 302 Found\r\nLocation: http://cdn.test/next\r\n\r\n")
+    assert(last(log.sent).opcode=="RESP" and not player.reconnectTimer and #log.states==0)
+end)
+
 check("P-13 ownership hook failures keep their diagnostic",function()
     package.preload["applets.StandaloneBase.OwnershipHooks"]=function() return {new=function() return {
         record=function() return false end,restore=function() return true end} end} end

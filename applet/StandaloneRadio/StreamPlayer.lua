@@ -74,6 +74,7 @@ function new(options)
 		callbacks = options.callbacks,
 		lastStation = options.lastStation,
 		retryIndex = 1,
+		redirectCount = 0,
 		generation = 0,
 		stationGeneration = 0,
 		state = "STOPPED",
@@ -360,7 +361,7 @@ end
 
 
 function StreamPlayer:_handleMetadata(data)
-	if not self.desiredStation or not self.playbackActive or type(data) ~= "string" then
+	if not self.ownsPlayback or not self.desiredStation or not self.playbackActive or type(data) ~= "string" then
 		return
 	end
 
@@ -414,7 +415,7 @@ end
 
 
 function StreamPlayer:_handleDisconnect(reason, flush)
-	if self.intentionalStop or flush or not reason or not self.desiredStation then
+	if self.intentionalStop or flush or not reason or not self.ownsPlayback or not self.desiredStation then
 		return
 	end
 	if self.hlsMetadata then self.hlsMetadata:stop() end
@@ -807,6 +808,8 @@ function StreamPlayer:_installHooks(playback)
 			-- Let the native player parse and accept the response before our
 			-- diagnostic/redirect handling examines it.
 			originalHeaders(instance, headers)
+			-- Native LMS/Base streams, including their redirects, are not Radio's.
+			if not (self.ownsPlayback and self.desiredStation) then return end
 			local headerText = type(headers) == "string" and headers or tostring(headers)
 		local statusLine = string.match(headerText, "^([^\r\n]+)")
 			local status = tonumber(string.match(statusLine or "", "^HTTP/%d%.%d%s+(%d%d%d)"))
