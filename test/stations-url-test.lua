@@ -15,4 +15,26 @@ assert(store:getLastStation().id == "preset", "a remembered station without url 
 settings.presets[1] = {id="broken"}
 assert(store:getPreset(1) == nil and #store:getFavorites() == 0)
 
+-- URLs without a path (Shoutcast style) request "/" everywhere.
+local bare = assert(Stations.normalize({url="http://198.51.100.7:8000"}))
+assert(bare.url == "http://198.51.100.7:8000/" and bare.path == "/" and bare.port == 8000 and bare.host == "198.51.100.7")
+local query = assert(Stations.normalize({url="https://example.org?id=1"}))
+assert(query.url == "https://example.org/?id=1" and query.path == "/?id=1" and query.port == 443)
+assert(Stations.normalize({url="http://example.org/a/b?c"}).url == "http://example.org/a/b?c")
+for _, bad in ipairs({"http://example.org:80x", "http://", "ftp://example.org/", "http://exa mple.org/"}) do
+    assert(not Stations.normalize({url=bad}), bad)
+end
+package.preload["jive.net.RequestHttp"] = function() return function() end end
+package.preload["jive.net.SocketHttp"] = function() return function() end end
+package.preload["applets.StandaloneRadio.Resolver"] = function() return {new=function() return {} end} end
+local Client = require("applets.StandaloneRadio.OpmlClient")
+local candidates = assert(Client.streamCandidates("http://example.org/a.pls", "[playlist]\nFile1=http://198.51.100.7:8000\nFile2=http://198.51.100.8:8000?x=1\n"))
+assert(#candidates == 2 and candidates[1].url == "http://198.51.100.7:8000/" and candidates[2].url == "http://198.51.100.8:8000/?x=1")
+package.preload.json = function() return {decode=function() error("decoder not supplied") end} end
+local UserStations = require("applets.StandaloneRadio.UserStations")
+local root = {schemaVersion=1, revision=1, stations={{id="bare", name="Bare", streamUrl="http://198.51.100.7:8000", enabled=true, order=1}}}
+local user = UserStations.new({path="/tmp/sr-test/stations.json", readFile=function() return "{}" end, decoder=function() return root end})
+local loaded = user:reload()
+assert(#loaded == 1 and loaded[1].url == "http://198.51.100.7:8000/" and loaded[1].path == "/")
+
 print("Station URL validation passed")

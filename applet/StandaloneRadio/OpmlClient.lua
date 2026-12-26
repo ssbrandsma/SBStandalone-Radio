@@ -27,9 +27,9 @@ local MAX_PLAYLISTS = 5
 
 
 local function parseUrl(url)
-	local scheme, host, port, path = string.match(tostring(url or ""), "^(https?)://([^/:]+):?(%d*)(/.*)$")
+	local normalized, scheme, host, port, path = Stations.splitUrl(tostring(url or ""))
 	if not host then return nil, "OPML requires an HTTP or HTTPS URL" end
-	return { scheme = scheme, host = host, port = tonumber(port) or (scheme == "https" and 443 or 80), path = path, url = url }
+	return { scheme = scheme, host = host, port = tonumber(port) or (scheme == "https" and 443 or 80), path = path, url = normalized }
 end
 
 local function header(headers, wanted)
@@ -40,9 +40,8 @@ end
 
 local function absoluteUrl(base, location)
 	if type(location) ~= "string" or location == "" then return nil end
-	local resolved = URL.absolute(base, location)
-	if not parseUrl(resolved) then return nil end
-	return resolved
+	local parsed = parseUrl(URL.absolute(base, location))
+	return parsed and parsed.url
 end
 
 local function usablePlaylistUrl(base, location)
@@ -114,6 +113,7 @@ function OpmlClient:searchUrl()
 end
 
 function OpmlClient:_fetch(url, accept, maxBytes, redirects, callback, visited, parent, consumerFactory)
+    local normalized=parseUrl(url);if normalized then url=normalized.url end -- http://host -> http://host/
     visited=visited or {}
     if visited[url] then callback(nil,"OPML redirect loop");return function() end end
     visited[url]=true

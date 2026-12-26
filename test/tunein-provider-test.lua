@@ -31,7 +31,7 @@ package.preload["applets.StandaloneRadio.UrlTransport"]=function() return {redac
     -- Mirror UrlTransport.forRequest: path only, HTTPS through the local sbproxy.
     forRequest=function(url) local p=URL.parse(url)
         if p.scheme=="https" then return {host="127.0.0.1",hostHeader="127.0.0.1:8765",port=8765,path="/https/"..url:sub(9),proxied=true} end
-        return {host=p.host,hostHeader=p.host,port=80,path=url:match("^http://[^/]+(.*)$")} end} end
+        return {host=p.host,hostHeader=p.host..(p.port and ":"..p.port or ""),port=tonumber(p.port) or 80,path=url:match("^http://[^/]+(/.*)$")} end} end
 local Providers=require("applets.StandaloneRadio.OpmlProviders")
 local Client=require("applets.StandaloneRadio.OpmlClient")
 local Parser=require("applets.StandaloneRadio.OpmlParser")
@@ -87,6 +87,12 @@ local redirect="https://example.com/resolver"
 fixtures[station.url]={status=302,location=redirect,body="",mime="text/plain"}
 fixtures[redirect]={body="https://example.com/live.mp3\n",mime="text/plain"}
 client:resolveStation(station,function(result) assert(result.url=="https://example.com/live.mp3") end)
+-- A redirect Location without a path requests "/".
+fixtures[station.url]={status=302,location="http://redirect.example.com:8000",body="",mime="text/plain"}
+fixtures["http://redirect.example.com:8000/"]={body="http://198.51.100.7:8000\n",mime="text/plain"}
+local bare
+client:resolveStation(station,function(result,error) bare=result or error end)
+assert(type(bare)=="table" and bare.url=="http://198.51.100.7:8000/" and bare.path=="/",tostring(bare))
 fixtures[station.url]={body="",length="262145"}
 client:fetchDirectory(station.url,function(result,error) assert(not result and error:find("too large",1,true)) end)
 fixtures[station.url]={hold=true}

@@ -101,7 +101,7 @@ local function normalize(raw,logoRoot)
 	local itemType=raw.type or "station"
     if itemType~="station" and itemType~="opml" then return nil,"invalid type" end
     local sourceUrl=raw.streamUrl
-    if itemType=="opml" and type(sourceUrl)=="string" then
+    if type(sourceUrl)=="string" then -- http://host:port requests "/"
         sourceUrl=sourceUrl:gsub("^(https?://[^/?#]+)(.*)$",function(host,tail) return host..(tail:sub(1,1)=="/" and tail or "/"..tail) end)
     end
     if not validUrl(sourceUrl, false) or #sourceUrl > (itemType=="opml" and 4096 or 8192) or (itemType=="opml" and sourceUrl:find("[%c%s#]")) then return nil, "invalid streamUrl" end

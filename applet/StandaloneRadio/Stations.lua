@@ -4,13 +4,25 @@ local string = require("string")
 
 module(...)
 
+-- Split an HTTP(S) URL. A URL without a path (http://host:port, common in
+-- Shoutcast playlists) requests "/"; the returned URL includes that "/".
+function splitUrl(url)
+	if type(url) ~= "string" then return nil end
+	local scheme, host, port, rest = string.match(url, "^(https?)://([^/:?#%s]+):?(%d*)(.*)$")
+	if not host or (rest ~= "" and not string.match(rest, "^[/?#]")) then return nil end
+	local path = string.sub(rest, 1, 1) == "/" and rest or "/" .. rest
+	return string.sub(url, 1, #url - #rest) .. path, scheme, host, port, path
+end
+
+
 local function parseUrl(station)
 	if type(station.url) ~= "string" then return nil, "URL required" end
-	local scheme, host, port, path = string.match(station.url, "^(https?)://([^/:]+):?(%d*)(/.*)$")
-	if not host then
+	local url, scheme, host, port, path = splitUrl(station.url)
+	if not url then
 		return nil, "URL must be an HTTP or HTTPS URL with a path"
 	end
 
+	station.url = url
 	station.host = host
 	station.port = (port == "" and (scheme == "https" and 443 or 80)) or tonumber(port)
 	station.path = path
