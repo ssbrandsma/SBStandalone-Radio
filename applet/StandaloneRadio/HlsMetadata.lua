@@ -1,6 +1,6 @@
 -- Long-poll transport and decoder-clock scheduling are independent. Only a
 -- future metadata event owns a decoder timer; an idle stream holds one request.
-local pairs, pcall, setmetatable, tonumber, type = pairs, pcall, setmetatable, tonumber, type
+local pairs, pcall, setmetatable, tonumber, tostring, type = pairs, pcall, setmetatable, tonumber, tostring, type
 local string = require("string")
 local table = require("table")
 local math = require("math")
@@ -81,7 +81,9 @@ function Client:_synchronize()
         if remaining<=0 then
             local event=self.pending
             self.pending=nil; self.after=event.revision
-            self.options.update(event,self.generation)
+            -- A failing consumer must not end polling for the rest of the stream.
+            local ok,err=pcall(self.options.update,event,self.generation)
+            if not ok and self.options.log then self.options.log:warn("StandaloneRadio: HLS metadata update failed: ",tostring(err)) end
             self:_later(1)
             return
         end

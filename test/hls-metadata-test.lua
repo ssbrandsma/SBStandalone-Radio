@@ -91,3 +91,14 @@ assert(not client.pending and not client.session)
 local configured=package.loaded.HlsTest.new({waitSeconds=99})
 assert(configured.waitSeconds==30)
 print("Long-poll idle traffic, one-shot synchronization, reset and legacy fallback tests passed")
+
+-- A throwing update consumer does not stop polling.
+local warned=0
+local failing=package.loaded.HlsTest.new({current=function() return true end,position=function() return 5000 end,
+    update=function() error("consumer failed") end,log={warn=function() warned=warned+1 end}})
+failing:start(id,1)
+respond(requests[#requests],{session=id,revision=1,position_ms=1000,title="Boom"})
+assert(warned==1 and failing.retry and failing.retry.delay==1,"polling must continue after a consumer error")
+failing.retry.callback();assert(failing.busy)
+failing:stop()
+print("HLS metadata survives consumer errors")
