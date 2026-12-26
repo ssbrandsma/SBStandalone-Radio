@@ -85,6 +85,12 @@ check("P-01 a user playlist preset resolves once and starts",function()
     assert(#started==1 and started[1].url=="http://example.com/live.mp3" and started[1].preset==1)
 end)
 
+check("P-02 a staged player is not staged again",function()
+    currentPlayer={isOnStage=false,staged=0,onStage=function(self) self.staged=self.staged+1;self.isOnStage=true end}
+    nowPlayingOptions.onPublished(1);nowPlayingOptions.onPublished(2)
+    assert(currentPlayer.staged==1,"duplicate onStage subscriptions")
+end)
+
 check("P-07 Stop, Pause and library handoff cancel a pending start",function()
     local station={id="t",source="tunein",provider="tunein",requiresResolution=true,url="http://example.com/resolver"}
     for _,cancel in ipairs({

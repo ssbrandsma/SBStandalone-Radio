@@ -105,7 +105,8 @@ function _ensureComponents(self)
 			-- stopped. Ensure the current Player is staged so it subscribes to
 			-- playerstatus before the stock Now Playing menu checks playlist size.
 			local player = appletManager:callService("getCurrentPlayer")
-			if player and player.onStage then
+			-- Stock onStage is not idempotent: each call adds Comet subscriptions.
+			if player and player.onStage and not player.isOnStage then
 				player:onStage()
 			end
             self.nativeNowPlaying:request(stationGeneration)
