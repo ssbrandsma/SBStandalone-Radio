@@ -3,73 +3,119 @@
 -- snapshot forever.
 local root = "./applet/StandaloneRadio/"
 package.preload["applets.StandaloneRadio.StreamMetadata"] = function()
-	assert(loadfile(root .. "StreamMetadata.lua"))("applets.StandaloneRadio.StreamMetadata")
+	assert(loadfile(root .. "StreamMetadata.lua"))(
+		"applets.StandaloneRadio.StreamMetadata"
+	)
 	return package.loaded["applets.StandaloneRadio.StreamMetadata"]
 end
 package.preload["applets.StandaloneRadio.UrlTransport"] = function()
 	return assert(loadfile(root .. "UrlTransport.lua"))()
 end
 package.preload.json = function()
-	return { encode=function(value) return value end,
-		decode=function(value) return type(value) == "table" and value or nil end }
+	return {
+		encode = function(value)
+			return value
+		end,
+		decode = function(value)
+			return type(value) == "table" and value or nil
+		end,
+	}
 end
 package.loaded["applets.StandaloneRadio.StandaloneBaseNowPlaying"] = nil
 package.preload["applets.StandaloneRadio.StandaloneBaseNowPlaying"] = function()
-	assert(loadfile(root .. "StandaloneBaseNowPlaying.lua"))("applets.StandaloneRadio.StandaloneBaseNowPlaying")
+	assert(loadfile(root .. "StandaloneBaseNowPlaying.lua"))(
+		"applets.StandaloneRadio.StandaloneBaseNowPlaying"
+	)
 	return package.loaded["applets.StandaloneRadio.StandaloneBaseNowPlaying"]
 end
 local api = require("applets.StandaloneRadio.StandaloneBaseNowPlaying")
 
 local function equal(actual, expected)
-	assert(actual == expected, "expected " .. tostring(expected) .. ", got " .. tostring(actual))
+	assert(
+		actual == expected,
+		"expected " .. tostring(expected) .. ", got " .. tostring(actual)
+	)
 end
 -- Same byte-structure rule as sbbase valid_utf8(), plus the JSON tokenizer's
 -- rejection of raw control characters.
 local function acceptedByBase(value)
-	if type(value) ~= "string" or value:find("[%z\1-\31]") then return false end
+	if type(value) ~= "string" or value:find("[%z\1-\31]") then
+		return false
+	end
 	local i = 1
 	while i <= #value do
 		local b, n = value:byte(i), 0
-		if b >= 0xc0 and b < 0xe0 then n = 1 elseif b >= 0xe0 and b < 0xf0 then n = 2
-		elseif b >= 0xf0 and b < 0xf8 then n = 3 elseif b >= 0x80 then return false end
-		for k = 1, n do local c = value:byte(i + k); if not c or c < 0x80 or c > 0xbf then return false end end
+		if b >= 0xc0 and b < 0xe0 then
+			n = 1
+		elseif b >= 0xe0 and b < 0xf0 then
+			n = 2
+		elseif b >= 0xf0 and b < 0xf8 then
+			n = 3
+		elseif b >= 0x80 then
+			return false
+		end
+		for k = 1, n do
+			local c = value:byte(i + k)
+			if not c or c < 0x80 or c > 0xbf then
+				return false
+			end
+		end
 		i = i + n + 1
 	end
 	return true
 end
 local function walk(value)
-	if type(value) == "table" then for _, v in pairs(value) do walk(v) end
-	elseif type(value) == "string" then assert(acceptedByBase(value), "Base would reject " .. value) end
+	if type(value) == "table" then
+		for _, v in pairs(value) do
+			walk(v)
+		end
+	elseif type(value) == "string" then
+		assert(acceptedByBase(value), "Base would reject " .. value)
+	end
 end
 
 local pending, requests, timers = {}, {}, {}
 local client = api.new({
-	request=function(method, path, payload, callback)
-		requests[#requests + 1] = { path=path, payload=payload }
+	request = function(method, path, payload, callback)
+		requests[#requests + 1] = { path = path, payload = payload }
 		pending[#pending + 1] = callback
 	end,
-	timerFactory=function(delay, callback)
-		local timer = { delay=delay, callback=callback }
-		function timer:start() self.running = true end
-		function timer:stop() self.running = false end
+	timerFactory = function(delay, callback)
+		local timer = { delay = delay, callback = callback }
+		function timer:start()
+			self.running = true
+		end
+		function timer:stop()
+			self.running = false
+		end
 		timers[#timers + 1] = timer
 		return timer
 	end,
 })
-local function respond(status, value) table.remove(pending, 1)(status, value, nil) end
+local function respond(status, value)
+	table.remove(pending, 1)(status, value, nil)
+end
 local function retries()
 	local count = 0
-	for _, t in ipairs(timers) do if t.running and t.delay < 45000 and t.delay ~= 15000 then count = count + 1 end end
+	for _, t in ipairs(timers) do
+		if t.running and t.delay < 45000 and t.delay ~= 15000 then
+			count = count + 1
+		end
+	end
 	return count
 end
 
-local station = { id="caf\233", name="Caf\233 FM\1", url="http://example/live" }
+local station =
+	{ id = "caf\233", name = "Caf\233 FM\1", url = "http://example/live" }
 client:activate(station, 1)
-respond(201, { success=true, session_id="s", generation=1, active=true })
+respond(
+	201,
+	{ success = true, session_id = "s", generation = 1, active = true }
+)
 local update = requests[#requests].payload
 equal(update.station.name, "Caf\195\169 FM ")
 walk(update)
-respond(200, { success=true })
+respond(200, { success = true })
 
 -- Latin-1/CP1252 ICY title with a control byte becomes valid UTF-8.
 client:updateMetadata("Caf\233 del Mar - Ol\225\1\146Song\146", station, 1)
@@ -77,43 +123,59 @@ update = requests[#requests].payload
 equal(update.track.artist, "Caf\195\169 del Mar")
 equal(update.track.title, "Ol\195\161 \226\128\153Song\226\128\153")
 walk(update)
-respond(200, { success=true })
+respond(200, { success = true })
 
 -- Valid UTF-8 is preserved; only control bytes are replaced.
 client:updateMetadata("Beyonc\195\169 - Halo\9Live", station, 1)
 equal(requests[#requests].payload.track.title, "Halo Live")
 equal(requests[#requests].payload.track.artist, "Beyonc\195\169")
-respond(200, { success=true })
+respond(200, { success = true })
 
 -- Transcoding expands bytes; the result is bounded on a codepoint boundary.
 client:updateMetadata(string.rep("\233", 300), station, 1)
 update = requests[#requests].payload
 equal(#update.track.title, 254)
 walk(update)
-respond(200, { success=true })
+respond(200, { success = true })
 
 -- A 400 marks that revision as handled: no retry timer and no resend.
 client:updateMetadata("Rejected", station, 1)
 local count = #requests
-respond(400, { success=false, error="invalid_track" })
+respond(400, { success = false, error = "invalid_track" })
 equal(#requests, count)
 equal(retries(), 0)
 -- The next change publishes normally; transient failures still retry.
 client:updateMetadata("Accepted", station, 1)
 equal(#requests, count + 1)
 equal(requests[#requests].payload.track.title, "Accepted")
-respond(500, { success=false })
+respond(500, { success = false })
 equal(retries(), 1)
-print("Now Playing UTF-8 transcoding, control bytes, bounds and non-retryable 400 passed")
+print(
+	"Now Playing UTF-8 transcoding, control bytes, bounds and non-retryable 400 passed"
+)
 
 -- Oversized ids and content types would be rejected by Base's buffers.
-local long = { id=string.rep("x", 300), name="Long", source="radiofeeds", url="http://l/live" }
+local long = {
+	id = string.rep("x", 300),
+	name = "Long",
+	source = "radiofeeds",
+	url = "http://l/live",
+}
 local id = api.stationId(long)
 assert(#id < 192 and id:match("^radio:id:%d+$"), id)
 equal(api.stationId(long), id)
-equal(api.stationId({ id="short", name="Short", url="http://s/" }), "radio:short")
-local pc = api.new({ request=function() end })
-pc.station = { id="e", name="E", episode=true, enclosureType=string.rep("a", 80), url="http://e/x.mp3" }
+equal(
+	api.stationId({ id = "short", name = "Short", url = "http://s/" }),
+	"radio:short"
+)
+local pc = api.new({ request = function() end })
+pc.station = {
+	id = "e",
+	name = "E",
+	episode = true,
+	enclosureType = string.rep("a", 80),
+	url = "http://e/x.mp3",
+}
 pc.stationGeneration = 1
 equal(pc:_snapshot().track.content_type, nil)
 pc.station.enclosureType = "audio/mpeg"
@@ -121,6 +183,10 @@ equal(pc:_snapshot().track.content_type, "audio/mpeg")
 print("Now Playing id and content_type bounds passed")
 
 -- stream_url is exposed to LAN clients by Base; credentials and tokens are not.
-pc.station = { id="c", name="C", url="http://user:secret@stream.example/live?token=abc" }
+pc.station = {
+	id = "c",
+	name = "C",
+	url = "http://user:secret@stream.example/live?token=abc",
+}
 equal(pc:_snapshot().station.stream_url, "http://stream.example/live")
 print("Now Playing stream_url redaction passed")

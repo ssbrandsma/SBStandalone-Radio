@@ -22,4 +22,3 @@ function parse(streamTitle)
 	end
 	return original, nil
 end
-

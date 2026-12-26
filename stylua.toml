@@ -1,0 +1,15 @@
+# StyLua configuration; see docs/CODING_STYLE.md.
+# SqueezePlay runs Lua 5.1 with a bitwise-operator patch (&, |, <<, >>), so
+# the parser is set to Lua 5.3, the oldest grammar StyLua knows with those
+# operators. The code itself must stay Lua 5.1 compatible.
+syntax = "Lua53"
+column_width = 80
+line_endings = "Unix"
+indent_type = "Tabs"
+indent_width = 4
+quote_style = "AutoPreferDouble"
+call_parentheses = "Always"
+collapse_simple_statement = "Never"
+
+[sort_requires]
+enabled = false

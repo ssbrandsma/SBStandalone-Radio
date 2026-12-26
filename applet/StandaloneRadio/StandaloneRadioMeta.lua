@@ -10,16 +10,13 @@ local AUTOTEST_MARKER = "/tmp/standalone-radio-autotest"
 module(...)
 oo.class(_M, AppletMeta)
 
-
 function jiveVersion(self)
 	return 1, 1
 end
 
-
 function defaultSettings(self)
 	return {}
 end
-
 
 function upgradeSettings(self, settings)
 	settings = settings or {}
@@ -28,16 +25,33 @@ function upgradeSettings(self, settings)
 	return settings
 end
 
-
 function registerApplet(meta)
-	jiveMain:addItem(meta:menuItem('standaloneRadio', 'home', "STANDALONE_RADIO", function(applet, ...) applet:menu() end, 45, nil, "hm_appletNowPlaying"))
+	jiveMain:addItem(
+		meta:menuItem(
+			"standaloneRadio",
+			"home",
+			"STANDALONE_RADIO",
+			function(applet, ...)
+				applet:menu()
+			end,
+			45,
+			nil,
+			"hm_appletNowPlaying"
+		)
+	)
 
 	-- Stock SqueezePlay leaves the powered-off screensaver disabled. Give the
 	-- standalone radio a useful power-off display without replacing a choice
 	-- the owner has already made in ScreenSavers settings.
 	local screenSavers = appletManager:loadApplet("ScreenSavers")
 	local screenSaverSettings = screenSavers and screenSavers:getSettings()
-	if screenSaverSettings and (not screenSaverSettings.whenOff or screenSaverSettings.whenOff == "false:false") then
+	if
+		screenSaverSettings
+		and (
+			not screenSaverSettings.whenOff
+			or screenSaverSettings.whenOff == "false:false"
+		)
+	then
 		screenSaverSettings.whenOff = "Clock:openDetailedClock"
 		screenSavers:setSettings(screenSaverSettings)
 		screenSavers:storeSettings()

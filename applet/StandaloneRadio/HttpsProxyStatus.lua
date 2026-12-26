@@ -25,7 +25,10 @@ function HttpsProxyStatus:_finish(available, err)
 	self.checking = false
 	self.checked = true
 	self.available = available == true
-	self.log:info("StandaloneRadio: HTTPS proxy health available=", tostring(self.available))
+	self.log:info(
+		"StandaloneRadio: HTTPS proxy health available=",
+		tostring(self.available)
+	)
 	if not self.available and not self.warned then
 		self.warned = true
 		self.onUnavailable(err)
@@ -33,25 +36,50 @@ function HttpsProxyStatus:_finish(available, err)
 end
 
 function HttpsProxyStatus:check(force)
-	if self.checking or (self.checked and not force) then return end
+	if self.checking or (self.checked and not force) then
+		return
+	end
 	self.checking = true
 	-- fetch() always completes: empty bodies, redirects and stalls included.
-	local ok, fetchErr = pcall(UrlTransport.fetch, "http://" .. HOST .. ":" .. tostring(PORT) .. HEALTH_PATH, {
-		direct = true, redirects = 0, maxBytes = 4096, timeoutMs = CHECK_TIMEOUT_MS,
-		name = "StandaloneRadioHttpsProxyHealth" }, function(body, err, info)
-		-- Stock SqueezePlay does not consistently expose the numeric response
-		-- status here. The local proxy's health marker is the authoritative check.
-		local healthy = type(body) == "string"
-			and string.find(body, "status: OK", 1, true) ~= nil
-		self.log:info("StandaloneRadio: HTTPS proxy health status=", tostring(info.status),
-			" error=", tostring(err))
-		self:_finish(healthy, err or (healthy and nil or "invalid health response"))
-	end)
-	if not ok and self.checking then self:_finish(false, fetchErr) end
+	local ok, fetchErr = pcall(
+		UrlTransport.fetch,
+		"http://" .. HOST .. ":" .. tostring(PORT) .. HEALTH_PATH,
+		{
+			direct = true,
+			redirects = 0,
+			maxBytes = 4096,
+			timeoutMs = CHECK_TIMEOUT_MS,
+			name = "StandaloneRadioHttpsProxyHealth",
+		},
+		function(body, err, info)
+			-- Stock SqueezePlay does not consistently expose the numeric response
+			-- status here. The local proxy's health marker is the authoritative check.
+			local healthy = type(body) == "string"
+				and string.find(body, "status: OK", 1, true) ~= nil
+			self.log:info(
+				"StandaloneRadio: HTTPS proxy health status=",
+				tostring(info.status),
+				" error=",
+				tostring(err)
+			)
+			self:_finish(
+				healthy,
+				err or (healthy and nil or "invalid health response")
+			)
+		end
+	)
+	if not ok and self.checking then
+		self:_finish(false, fetchErr)
+	end
 end
 
 function HttpsProxyStatus:transportFailed(url)
-	if type(url) ~= "string" or string.lower(string.sub(url, 1, 8)) ~= "https://" then return end
+	if
+		type(url) ~= "string"
+		or string.lower(string.sub(url, 1, 8)) ~= "https://"
+	then
+		return
+	end
 	self.checked = false
 	self.available = false
 	self:check(true)
