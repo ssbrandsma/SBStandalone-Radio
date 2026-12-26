@@ -43,6 +43,6 @@ playback.slimproto:send({opcode="STAT",event="STMd"});assert(calls.stop==stops)
 playback.slimproto:send({opcode="STAT",event="STMu"});assert(calls.stop==stops+1 and states[#states]=="STOPPED")
 playback.slimproto:send({opcode="STAT",event="STMu"});assert(calls.stop==stops+1)
 -- Live-radio disconnections retain their existing reconnect policy.
-player.desiredStation={id="live",url="http://example.org/live"};player.lastStation=player.desiredStation
+player.desiredStation={id="live",url="http://example.org/live"};player.lastStation=player.desiredStation;player.ownsPlayback=true
 player:_handleDisconnect(2,false);assert(player.reconnectTimer and states[#states]=="RECONNECTING")
 print("Finite episode pause/resume, decoder position, FIN/draining, terminal errors, no restart loop and live-radio reconnect regression passed")

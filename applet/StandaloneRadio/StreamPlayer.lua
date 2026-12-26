@@ -1,4 +1,4 @@
-local pairs, pcall, setmetatable, tonumber, tostring, type = pairs, pcall, setmetatable, tonumber, tostring, type
+local error, pairs, pcall, setmetatable, tonumber, tostring, type = error, pairs, pcall, setmetatable, tonumber, tostring, type
 local require = require
 local appletManager = appletManager
 local jiveMain = jiveMain
@@ -74,6 +74,7 @@ function new(options)
 		callbacks = options.callbacks,
 		lastStation = options.lastStation,
 		retryIndex = 1,
+		redirectCount = 0,
 		generation = 0,
 		stationGeneration = 0,
 		state = "STOPPED",
@@ -161,6 +162,10 @@ local function transportStation(station, log)
 	if station and station.hls then url = UrlTransport.hlsUrl(url) end
 	local target, err = UrlTransport.forRequest(url, log)
 	if not target then return nil, err end
+	-- The path and Host are written verbatim into the HTTP request.
+	if string.find(target.path .. target.hostHeader, "[%c%s]") then
+		return nil, "URL contains control or space characters"
+	end
 	local copy = {}
 	for key, value in pairs(station) do copy[key] = value end
 	copy.host, copy.port, copy.path = target.host, target.port, target.path
@@ -177,6 +182,20 @@ local function responseLocation(headers)
 		end
 	end
 	return nil
+end
+
+
+-- Stock SocketHttp keeps reading a HEAD body until the server closes it.
+-- Close probe sockets outside their own read task, as OpmlClient does.
+local function closeProbeSockets(sockets)
+	for _, socket in pairs(sockets or {}) do
+		local timer
+		timer = Timer(1, function()
+			timer:stop()
+			pcall(function() socket:close() end)
+		end, true)
+		timer:start()
+	end
 end
 
 
@@ -360,7 +379,7 @@ end
 
 
 function StreamPlayer:_handleMetadata(data)
-	if not self.desiredStation or not self.playbackActive or type(data) ~= "string" then
+	if not self.ownsPlayback or not self.desiredStation or not self.playbackActive or type(data) ~= "string" then
 		return
 	end
 
@@ -414,7 +433,8 @@ end
 
 
 function StreamPlayer:_handleDisconnect(reason, flush)
-	if self.intentionalStop or flush or not reason or not self.desiredStation then
+	-- While a new connection is pending, a disconnect is the previous stream.
+	if self.intentionalStop or flush or not reason or not self.ownsPlayback or not self.desiredStation or self.pendingStation then
 		return
 	end
 	if self.hlsMetadata then self.hlsMetadata:stop() end
@@ -443,6 +463,7 @@ function StreamPlayer:_finishRedirectProbe(token, station, callback, failed)
 	if self.redirectProbeToken ~= token then
 		return
 	end
+	closeProbeSockets(self.redirectProbeSockets)
 	self.redirectProbeSockets = nil
 	self.redirectProbeRequests = nil
 	if failed and station and station.hls then station = nil end
@@ -597,6 +618,7 @@ function StreamPlayer:_resolveStreamRedirect(station, generation, callback)
 	if self.playlistResolver and self.playlistResolver.cancelPlaylist then self.playlistResolver:cancelPlaylist() end
 	self.redirectProbeToken = (self.redirectProbeToken or 0) + 1
 	local token = self.redirectProbeToken
+	closeProbeSockets(self.redirectProbeSockets)
 	self.redirectProbeSockets = {}
 	self.redirectProbeRequests = {}
 	self:_probeStreamRedirect(station, generation, 0, token, callback)
@@ -607,6 +629,7 @@ end
 function StreamPlayer:_startHlsMetadata(session)
 	if not session then return end
 	self.hlsMetadata=self.hlsMetadata or HlsMetadata.new({
+		log=self.log,
 		current=function(generation)
 			return generation==self.generation and self.ownsPlayback and
 				self.desiredStation and self.desiredStation.hls and not self.intentionalStop
@@ -702,6 +725,7 @@ function StreamPlayer:_installHooks(playback)
 		local address = server:getIpPort()
 		if type(address) ~= "string" or address == "" then return end
 		if address == "localhost" or (type(address) == "string" and string.match(address, "^127%.")) then return end
+		if self.callbacks.onCancelPending then self.callbacks.onCancelPending() end
 		if not self.ownsPlayback then self.resumeAfterStop = false; return end
 		self.log:info("StandaloneRadio: releasing playback for explicit library selection")
 		self:stop()
@@ -807,6 +831,8 @@ function StreamPlayer:_installHooks(playback)
 			-- Let the native player parse and accept the response before our
 			-- diagnostic/redirect handling examines it.
 			originalHeaders(instance, headers)
+			-- Native LMS/Base streams, including their redirects, are not Radio's.
+			if not (self.ownsPlayback and self.desiredStation) then return end
 			local headerText = type(headers) == "string" and headers or tostring(headers)
 		local statusLine = string.match(headerText, "^([^\r\n]+)")
 			local status = tonumber(string.match(statusLine or "", "^HTTP/%d%.%d%s+(%d%d%d)"))
@@ -862,6 +888,13 @@ function StreamPlayer:_installHooks(playback)
 
 		if self.desiredStation and not self.intentionalStop then
 			if self:_standbyFence() then return end
+			-- An error response is not audio: keep the backoff, do not report PLAYING.
+			local icyStatus = string.match(statusLine or "", "^ICY%s+(%d+)")
+			if (status and status >= 300) or (not status and icyStatus and icyStatus ~= "200") then
+				self.log:warn("StandaloneRadio: stream request failed; retrying")
+				self:_scheduleReconnect(self.desiredStation, self.generation)
+				return
+			end
 			self.playbackActive = true
 			self:_powerKeepaliveTick()
 			self.retryIndex = 1
@@ -982,9 +1015,8 @@ function StreamPlayer:_begin(station, reconnect)
 			return
 		end
 		if not playStation then
-			self.ownsPlayback = false
-			self.pendingStation = nil
-			self:_notifyState(station, "FAILED", false)
+			-- Terminal failure: release ownership and the previous stream.
+			self:stop("FAILED")
 			return
 		end
 		self.desiredStation = playStation
@@ -992,8 +1024,9 @@ function StreamPlayer:_begin(station, reconnect)
 		Task("StandaloneRadioPlay", self, function()
 		local networkStation, transportErr = transportStation(playStation, self.log)
 		if not networkStation then
+			if not self:_isCurrent(generation, playStation) then return end
 			self.log:warn("StandaloneRadio: playback transport failed: ", tostring(transportErr))
-			self:_notifyState(playStation, "FAILED", false)
+			self:stop("FAILED")
 			return
 		end
 		self.log:info("StandaloneRadio: selected ", playStation.id)
@@ -1006,11 +1039,10 @@ function StreamPlayer:_begin(station, reconnect)
 			end
 			if not ip then
 				if trace then trace:finish("DNS failed: "..networkStation.host,"unknown") end
+				if not reconnect then self:stop("FAILED"); return end
 				self.pendingStation = nil
 				self:_notifyState(playStation, "FAILED", false)
-				if reconnect then
-					self:_scheduleReconnect(playStation, generation)
-				end
+				self:_scheduleReconnect(playStation, generation)
 				return
 			end
 
@@ -1076,6 +1108,7 @@ function StreamPlayer:stop(state)
     self.paused=false;self.episodeEOF=false;self.lastPosition=nil
 	if self.hlsMetadata then self.hlsMetadata:stop() end
 	if self.playlistResolver and self.playlistResolver.cancelPlaylist then self.playlistResolver:cancelPlaylist() end
+	if self.redirectProbeSockets then closeProbeSockets(self.redirectProbeSockets); self.redirectProbeSockets = nil end
 	self.ownsPlayback = false
 	self:_cancelReconnect()
 	self.pendingStation = nil
@@ -1122,18 +1155,22 @@ function StreamPlayer:play()
         -- trigger a second resume before healthy audio or a new auto-pause.
         self:_notifyState(self.desiredStation,"PLAYING",false);return true
     end
-	if self.desiredStation then
-		return self:start(self.desiredStation)
+	-- Like stock "mode play", Play while playing or connecting is a no-op.
+	if self.desiredStation and (self.playbackActive or self.pendingStation) then
+		return true
 	end
-	if self.lastStation then
-		return self:start(self.lastStation)
+	local station = self.lastStation or self.desiredStation
+	if station then
+		return self:start(station)
 	end
 	return false
 end
 
 
+-- lastStation is the user's selection; desiredStation may be a transient
+-- redirected or playlist-resolved transport copy.
 function StreamPlayer:getCurrentStation()
-	return self.desiredStation or self.lastStation
+	return self.lastStation or self.desiredStation
 end
 
 
