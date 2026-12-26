@@ -5,9 +5,7 @@ local lfs = require("lfs")
 local string = require("string")
 
 local Process = require("jive.net.Process")
-local RequestHttp = require("jive.net.RequestHttp")
 local Resolver = require("applets.StandaloneRadio.Resolver")
-local SocketHttp = require("jive.net.SocketHttp")
 local UrlTransport = require("applets.StandaloneRadio.UrlTransport")
 
 local jnt = jnt
@@ -23,6 +21,7 @@ local MAX_BYTES = 512 * 1024
 local MAX_FILES = 100
 local NEGATIVE_TTL = 3600
 local MAX_LISTENERS = 16
+local FETCH_TIMEOUT_MS = 30000
 
 
 local function trim(value)
@@ -127,10 +126,10 @@ function LogoCache:_prune()
 end
 
 
-function LogoCache:_finishDownload(station, tempPath, callback)
+function LogoCache:_finishDownload(station, tempPath, callback, expected)
 	local uuid = sanitize(station.stationuuid)
 	local size = tonumber(lfs.attributes(tempPath, "size")) or 0
-	if size <= 0 or size > MAX_BYTES then
+	if size <= 0 or size > MAX_BYTES or (expected and size ~= expected) then
 		os.remove(tempPath)
 		self.log:warn("StandaloneRadio: favicon download failed for ", tostring(station.id), " size=", tostring(size))
 		callback(nil)
@@ -146,7 +145,9 @@ function LogoCache:_finishDownload(station, tempPath, callback)
 	end
 
 	local path = cachedPath(uuid, ext)
-	os.remove(path)
+	-- _knownPath prefers PNG; never leave an older image of the other format.
+	os.remove(cachedPath(uuid, "png"))
+	os.remove(cachedPath(uuid, "jpg"))
 	local ok = os.rename(tempPath, path)
 	if not ok then
 		os.remove(tempPath)
@@ -177,67 +178,43 @@ function LogoCache:_download(station, uuid, url, tempPath, callback, svgRetry)
 		callback(nil)
 		return
 	end
-	self.resolver:resolve(target.host, function(ip)
-		if not ip then
-			if trace then trace:finish("DNS failed: "..target.host) end
-			self.active[uuid] = nil
-			self.log:warn("StandaloneRadio: favicon DNS failed")
+	-- Bounded: empty bodies, redirects, stalls and endless resources all finish.
+	UrlTransport.fetch(url, { log = self.log, resolver = self.resolver, maxBytes = MAX_BYTES,
+		timeoutMs = FETCH_TIMEOUT_MS, accept = "image/png,image/jpeg,*/*", name = "StandaloneRadioLogo",
+		userAgent = "StandaloneRadio/0.9.22", trace = trace }, function(body, err, info)
+		self.active[uuid] = nil
+		if err or type(body) ~= "string" or #body == 0 then
+			if trace then trace:finish(err or "empty response") end
+			if err and info.proxied and self.httpsProxyStatus then self.httpsProxyStatus:transportFailed(url) end
+			self.log:warn("StandaloneRadio: favicon download failed ", tostring(err or "invalid size"))
 			callback(nil)
 			return
 		end
-		local request
-		local responseHeaders
-		local done = false
-		request = RequestHttp(function(body, err)
-			if done then return end
-			if body == nil and not err then return end
-			done = true
-			self.active[uuid] = nil
-			if err or type(body) ~= "string" or #body == 0 or #body > MAX_BYTES then
-				if err and target.proxied and self.httpsProxyStatus then self.httpsProxyStatus:transportFailed(url) end
-				self.log:warn("StandaloneRadio: favicon download failed ", tostring(err or "invalid size"))
-				callback(nil)
-				return
-			end
-			local status = request:t_getResponseStatus()
-			if status and (status < 200 or status >= 300) then
-				self.log:warn("StandaloneRadio: favicon HTTP ", tostring(status))
-				callback(nil)
-				return
-			end
-			-- MIME-less SVG endpoints can be recognized as XML and retried once.
-			-- The native service validates/renders the content; Lua does not parse it.
-			local svgMime = false
-			for name, value in pairs(responseHeaders or {}) do
-				if tostring(name):lower() == "content-type" and tostring(value):lower():match("^image/svg%+xml") then svgMime = true end
-			end
-			if not svgRetry and (svgMime or body:match("^%s*<")) then
-				local rendered = UrlTransport.renderSvgUrl(url, "image/svg+xml")
-				if rendered and rendered ~= url then
-					self.active[uuid] = true
-					self:_download(station, uuid, rendered, tempPath, callback, true)
-					return
-				end
-			end
-			local file = io.open(tempPath, "wb")
-			if not file then callback(nil); return end
-			file:write(body)
-			file:close()
-			self:_finishDownload(station, tempPath, callback)
-		end, "GET", target.path, { headers = {
-			Host = target.hostHeader, Accept = "image/png,image/jpeg,*/*", Connection = "close",
-		}, headersSink = function(headers) responseHeaders = headers end })
-		request._standaloneTrace=trace
-		local socket = SocketHttp(jnt, ip, target.port, "StandaloneRadioLogo")
-		socket.t_getSendHeaders = function() return { ["User-Agent"] = "StandaloneRadio/0.9.22" } end
-		self.http = socket
-		local ok, fetchErr = pcall(function() socket:fetch(request) end)
-		if not ok then
-			self.active[uuid] = nil
-			if target.proxied and self.httpsProxyStatus then self.httpsProxyStatus:transportFailed(url) end
-			self.log:warn("StandaloneRadio: favicon request failed ", tostring(fetchErr))
-			callback(nil)
+		-- MIME-less SVG endpoints can be recognized as XML and retried once.
+		-- The native service validates/renders the content; Lua does not parse it.
+		local svgMime = false
+		for name, value in pairs(info.headers or {}) do
+			if tostring(name):lower() == "content-type" and tostring(value):lower():match("^image/svg%+xml") then svgMime = true end
 		end
+		if not svgRetry and (svgMime or body:match("^%s*<")) then
+			local rendered = UrlTransport.renderSvgUrl(url, "image/svg+xml")
+			if rendered and rendered ~= url then
+				self.active[uuid] = true
+				self:_download(station, uuid, rendered, tempPath, callback, true)
+				return
+			end
+		end
+		local file = io.open(tempPath, "wb")
+		if not file then callback(nil); return end
+		local written = file:write(body)
+		local closed = file:close()
+		if not written or not closed then
+			os.remove(tempPath)
+			self.log:warn("StandaloneRadio: favicon temp write failed for ", tostring(station.id))
+			callback(nil)
+			return
+		end
+		self:_finishDownload(station, tempPath, callback, #body)
 	end)
 end
 
@@ -254,9 +231,10 @@ function LogoCache:_cacheLocal(station, tempPath, callback)
 	end
 	local output = io.open(tempPath, "wb")
 	if not output then callback(nil); return end
-	output:write(body)
-	output:close()
-	self:_finishDownload(station, tempPath, callback)
+	local written = output:write(body)
+	local closed = output:close()
+	if not written or not closed then os.remove(tempPath); callback(nil); return end
+	self:_finishDownload(station, tempPath, callback, #body)
 end
 
 

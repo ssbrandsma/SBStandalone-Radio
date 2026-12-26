@@ -2,15 +2,12 @@ local pcall, setmetatable, tostring, type = pcall, setmetatable, tostring, type
 
 local string = require("string")
 
-local RequestHttp = require("jive.net.RequestHttp")
 local Resolver = require("applets.StandaloneRadio.Resolver")
-local SocketHttp = require("jive.net.SocketHttp")
 local UrlTransport = require("applets.StandaloneRadio.UrlTransport")
 local StreamMetadata = require("applets.StandaloneRadio.StreamMetadata")
 
 local okJson, json = pcall(require, "json")
 if not okJson then json = nil end
-local jnt = jnt
 
 module(...)
 
@@ -18,7 +15,8 @@ module(...)
 local TrackArtwork = {}
 TrackArtwork.__index = TrackArtwork
 local API_HOST = "api.lms-community.org"
-local API_PORT = 80
+local MAX_RESPONSE_BYTES = 16 * 1024
+local REQUEST_TIMEOUT_MS = 15000
 
 
 local function trim(value)
@@ -58,7 +56,16 @@ function TrackArtwork:_isCurrent(generation, key, station)
 end
 
 
+-- Only the latest title's lookup may hold a socket.
+function TrackArtwork:_cancel()
+	local cancel = self.cancel
+	self.cancel = nil
+	if cancel then cancel() end
+end
+
+
 function TrackArtwork:reset(station)
+	self:_cancel()
 	self.generation = self.generation + 1
 	self.currentKey = nil
 	self.currentStationId = station and station.id or nil
@@ -84,6 +91,7 @@ function TrackArtwork:lookup(station, streamTitle, stationGeneration)
 		return
 	end
 
+	self:_cancel()
 	self.generation = self.generation + 1
 	local generation = self.generation
 	self.currentKey = key
@@ -92,52 +100,36 @@ function TrackArtwork:lookup(station, streamTitle, stationGeneration)
 
 	local path = "/music/track/" .. encodePathSegment(title) .. "/" .. encodePathSegment(artist) .. "/cover"
 	local trace=UrlTransport.beginTrace and UrlTransport.beginTrace("track-artwork:"..tostring(station.id),"http://"..API_HOST..path)
-	self.resolver:resolve(API_HOST, function(ip)
+	-- The stock Squeezebox HTTP client stalls on this Cloudflare endpoint
+	-- when the connection is kept alive; fetch() always sends Connection: close.
+	local ok, cancel = pcall(UrlTransport.fetch, "http://" .. API_HOST .. path, { log = self.log, resolver = self.resolver,
+		maxBytes = MAX_RESPONSE_BYTES, timeoutMs = REQUEST_TIMEOUT_MS, accept = "application/json", direct = true,
+		name = "StandaloneRadioTrackArtwork", userAgent = "StandaloneRadio/0.9.22", trace = trace }, function(body, err)
 		if not self:_isCurrent(generation, key, station) then
 			if trace then trace:finish("cancelled") end
 			self.log:info("StandaloneRadio: ignoring stale artwork result")
 			return
 		end
-		if not ip then
-			if trace then trace:finish("DNS failed: "..API_HOST) end
-			self.log:warn("StandaloneRadio: track artwork lookup failed DNS")
+		self.cancel = nil
+		if err or not body then
+			if trace then trace:finish(err) end
+			self.log:warn("StandaloneRadio: track artwork lookup failed ", tostring(err))
+			return
+		end
+		local ok, response = pcall(function() return json.decode(body) end)
+		local picture = ok and type(response) == "table" and httpPictureUrl(response.picture)
+		if not picture then
+			self.log:info("StandaloneRadio: track artwork not found")
 			return
 		end
 
-		-- The stock Squeezebox HTTP client stalls on this Cloudflare endpoint
-		-- when the connection is kept alive. Close it after this small response.
-		local request = RequestHttp(function(body, err)
-			if not self:_isCurrent(generation, key, station) then
-				self.log:info("StandaloneRadio: ignoring stale artwork result")
-				return
-			end
-			-- SocketHttp reports a final empty callback after Connection: close.
-			if not body and not err then
-				return
-			end
-			if err or not body then
-				self.log:warn("StandaloneRadio: track artwork lookup failed ", tostring(err))
-				return
-			end
-			local ok, response = pcall(function() return json.decode(body) end)
-			local picture = ok and type(response) == "table" and httpPictureUrl(response.picture)
-			if not picture then
-				self.log:info("StandaloneRadio: track artwork not found")
-				return
-			end
-
-			self.log:info("StandaloneRadio: track artwork API picture=", UrlTransport.redact(picture))
-			if self.onArtworkUrl then
-				self.onArtworkUrl(station, streamTitle, picture, stationGeneration)
-			end
-		end, "GET", path, { headers = {
-			["Host"] = API_HOST,
-			["Accept"] = "application/json",
-			["Connection"] = "close",
-		} })
-		request._standaloneTrace=trace
-		self.http = SocketHttp(jnt, ip, API_PORT, "StandaloneRadioTrackArtwork")
-		self.http.t_getSendHeaders = function() return { ["User-Agent"] = "StandaloneRadio/0.9.22" } end
-		self.http:fetch(request)
+		self.log:info("StandaloneRadio: track artwork API picture=", UrlTransport.redact(picture))
+		if self.onArtworkUrl then
+			self.onArtworkUrl(station, streamTitle, picture, stationGeneration)
+		end
 	end)
+	if not ok then
+		if trace then trace:finish(cancel) end
+		self.log:warn("StandaloneRadio: track artwork request failed ", tostring(cancel))
+	elseif generation == self.generation then self.cancel = cancel end
 end

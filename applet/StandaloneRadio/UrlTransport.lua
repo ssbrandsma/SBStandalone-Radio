@@ -143,4 +143,121 @@ function UrlTransport.proxyPrefix()
 	return PROXY_PREFIX
 end
 
+local function header(headers, name)
+	for key, value in pairs(headers or {}) do
+		if string.lower(tostring(key)) == name then return value end
+	end
+end
+
+local function isRedirect(status)
+	return type(status) == "number" and status >= 300 and status < 400
+end
+
+-- One bounded GET for small resources. Stock concat mode never completes an
+-- empty 200 or a 3xx and buffers without limit, so this uses stream mode,
+-- caps bytes while reading, applies a wall-clock deadline and follows
+-- redirects with a fresh request per hop. callback(body, err, info) runs
+-- exactly once unless the returned cancel function is called first.
+-- options: log, resolver, maxBytes, timeoutMs, redirects, accept, name,
+-- userAgent, trace, direct (first hop is a fixed HTTP URL; no translation).
+function UrlTransport.fetch(url, options, callback)
+	options = options or {}
+	local RequestHttp = require("jive.net.RequestHttp")
+	local SocketHttp = require("jive.net.SocketHttp")
+	local timerOk, Timer = pcall(require, "jive.ui.Timer")
+	local maxBytes, hops = options.maxBytes or 65536, options.redirects or 5
+	local finished, timer, socket, info, visited = false, nil, nil, {}, { [url]=true }
+	local function closeSocket(target, reason)
+		if target and target.close then pcall(function() target:close(reason) end) end
+	end
+	local function finish(body, err)
+		if finished then return end
+		finished = true
+		if timer then timer:stop(); timer = nil end
+		callback(body, err, info)
+	end
+	local function attempt(current, hop)
+		local target, targetErr
+		if hop == 0 and options.direct then target, targetErr = UrlTransport.parseHttp(current)
+		else target, targetErr = UrlTransport.forRequest(current, options.log) end
+		if not target then finish(nil, targetErr); return end
+		info = { url=current, proxied=target.proxied }
+		local function connect(ip)
+			if finished then return end
+			if not ip then finish(nil, "DNS failed: " .. target.host); return end
+			local request, own, headers
+			local chunks, bytes, done = {}, 0, false
+			local function fail(err)
+				if done then return end
+				done, chunks = true, {}
+				closeSocket(own, "aborted")
+				finish(nil, err)
+			end
+			request = RequestHttp(function(chunk, err)
+				if done or finished then return end
+				if err then fail(tostring(err)); return end
+				if chunk then
+					bytes = bytes + #chunk
+					if bytes > maxBytes then fail("response too large"); return end
+					chunks[#chunks + 1] = chunk
+					if #chunks >= 64 then chunks = { table.concat(chunks) } end
+					return
+				end
+				done = true
+				local status = request:t_getResponseStatus()
+				info.status, info.headers = status, headers
+				if isRedirect(status) then
+					closeSocket(own, "redirect complete")
+					local location = header(headers, "location")
+					local okUrl, URL = pcall(require, "socket.url")
+					local nextUrl = okUrl and type(location) == "string" and location ~= "" and URL.absolute(current, location)
+					if hop >= hops or type(nextUrl) ~= "string" or not string.match(nextUrl, "^https?://")
+						or visited[nextUrl] or localHost(nextUrl) then
+						finish(nil, "redirect failed HTTP " .. tostring(status)); return
+					end
+					visited[nextUrl] = true
+					attempt(nextUrl, hop + 1)
+					return
+				end
+				finish(table.concat(chunks), nil)
+			end, "GET", target.path, {
+				stream = true,
+				headers = { Host = target.hostHeader or (target.host .. ((target.port ~= 80) and (":" .. tostring(target.port)) or "")),
+					Accept = options.accept or "*/*", Connection = "close" },
+				headersSink = function(values)
+					headers = values
+					local length = tonumber(header(values, "content-length") or "")
+					if length and length > maxBytes and not isRedirect(request:t_getResponseStatus()) then fail("response too large") end
+				end,
+			})
+			UrlTransport.explicitRedirects(request)
+			request._standaloneTrace = options.trace
+			own = SocketHttp(jnt, ip, target.port, options.name or "StandaloneRadioFetch")
+			if options.userAgent then
+				own.t_getSendHeaders = function() return { ["User-Agent"] = options.userAgent } end
+			end
+			socket = own
+			local ok, fetchErr = pcall(function() own:fetch(request) end)
+			if not ok then fail(tostring(fetchErr)) end
+		end
+		if options.resolver then options.resolver:resolve(target.host, connect) else connect(target.host) end
+	end
+	if timerOk and options.timeoutMs then
+		timer = Timer(options.timeoutMs, function()
+			if finished then return end
+			local active = socket
+			finish(nil, "timeout")
+			closeSocket(active, "timeout")
+		end, true)
+		timer:start()
+	end
+	attempt(url, 0)
+	return function()
+		if finished then return end
+		finished = true
+		if timer then timer:stop(); timer = nil end
+		closeSocket(socket, "cancelled")
+	end
+end
+
 return UrlTransport
