@@ -309,3 +309,36 @@ print("Podcast non-live Now Playing metadata, duration/position, artwork, pause/
 
 episode.observedAudio={};episode.declaredCodec=nil;episode.codec=nil;episode.provider="custom"
 snap=pc:_snapshot();assert(snap.track.audio==nil and snap.station.audio==nil,"empty tables must not encode as JSON arrays")
+
+-- Changes made while a heartbeat or release is in flight are sent when it
+-- completes instead of waiting for an unrelated event.
+local pending4, requests4, timers4 = {}, {}, {}
+local client4 = api.new({
+	request=function(method, requestPath, payload, callback)
+		requests4[#requests4 + 1] = { path=requestPath, payload=payload }
+		pending4[#pending4 + 1] = callback
+	end,
+	timerFactory=function(delay, callback)
+		local timer = { delay=delay, callback=callback }
+		function timer:start() end
+		function timer:stop() self.stopped=true end
+		timers4[#timers4 + 1] = timer
+		return timer
+	end,
+})
+local function respond4(status, value) table.remove(pending4, 1)(status, value, nil) end
+client4:activate(a, 1)
+respond4(201, { success=true, session_id="session-4", generation=1, active=true })
+respond4(200, { success=true })
+for _, timer in ipairs(timers4) do if timer.delay == 45000 and not timer.stopped then timer.callback() end end
+equal(requests4[#requests4].path, "/api/nowplaying/heartbeat")
+client4:release() -- user stops while the heartbeat is in flight
+respond4(200, { success=true })
+equal(requests4[#requests4].path, "/api/nowplaying/update")
+equal(requests4[#requests4].payload.state, "stopped")
+respond4(200, { success=true })
+equal(requests4[#requests4].path, "/api/nowplaying/release")
+client4:activate(b, 2) -- new station while the release is in flight
+respond4(200, { success=true })
+equal(requests4[#requests4].path, "/api/nowplaying/claim")
+print("Now Playing work queued during heartbeat/release is sent on completion")

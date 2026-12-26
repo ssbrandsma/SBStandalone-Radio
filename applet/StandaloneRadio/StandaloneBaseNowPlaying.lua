@@ -420,8 +420,9 @@ end
 function Client:_heartbeat()
 	local token = self.sessionId
 	self:_send("heartbeat", "POST", "/api/nowplaying/heartbeat", {session_id=token}, function(status, response, err)
-		if token ~= self.sessionId then return end
-		if status == 200 and response and response.success == true then self.retryIndex = 1
+		-- Changes made while this request was in flight are still unsent.
+		if token ~= self.sessionId then self:_sync(); return end
+		if status == 200 and response and response.success == true then self.retryIndex = 1; self:_sync()
 		elseif status == 409 then self:_sessionLost()
 		else self:_scheduleRetry("heartbeat failed HTTP " .. tostring(status or err or "unavailable")) end
 	end)
@@ -431,14 +432,16 @@ function Client:_release()
 	local token = self.sessionId
 	if not token then self.releaseRequested = false; return end
 	self:_send("release", "POST", "/api/nowplaying/release", {session_id=token}, function(status, response, err)
-		if token ~= self.sessionId then return end
+		if token ~= self.sessionId then self:_sync(); return end
 		if status == 200 and response and response.success == true then
 			self:_log("info", "released")
 			self.releaseRequested = false
 			self:_invalidateSession()
+			self:_sync()
 		elseif status == 409 then
 			self.releaseRequested = false
 			self:_invalidateSession()
+			self:_sync()
 		else self:_scheduleRetry("release failed HTTP " .. tostring(status or err or "unavailable")) end
 	end)
 end
