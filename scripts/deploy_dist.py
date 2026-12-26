@@ -56,7 +56,12 @@ def arguments() -> argparse.Namespace:
     )
     parser.add_argument("zip_file", type=Path, help="ZIP from the dist directory; .zip may be omitted")
     parser.add_argument("target", help="SSH destination in user@host form")
-    parser.add_argument("-p", "--password", help="SSH password; -pPASSWORD is accepted")
+    parser.add_argument(
+        "-p",
+        "--password",
+        help="SSH password (discouraged: visible in the process list and shell history); "
+        "omit it to be prompted",
+    )
     parser.add_argument("--port", type=int, default=22, help="SSH port (default: 22)")
     parser.add_argument(
         "--accept-new-host-key",
@@ -135,6 +140,10 @@ def split_target(value: str) -> tuple[str, str]:
     return user, host
 
 
+class RemoteCommandError(RuntimeError):
+    """The remote command completed with a non-zero status (not retried)."""
+
+
 class Radio:
     def __init__(self, user: str, host: str, password: str, port: int, accept_new: bool):
         self.user, self.host, self.password, self.port = user, host, password, port
@@ -183,11 +192,14 @@ class Radio:
                     body, result = output.rsplit(marker, 1)
                     remote_status = int(result.strip().splitlines()[0])
                     if remote_status:
-                        raise RuntimeError(f"remote command failed ({remote_status}): {error or body}")
+                        raise RemoteCommandError(f"remote command failed ({remote_status}): {error or body}")
                     return body.rstrip("\r\n")
                 if status:
                     raise RuntimeError(f"remote command failed ({status}): {error or output}")
                 raise RuntimeError("remote command ended without a completion marker")
+            except RemoteCommandError:
+                # The command ran and failed: replaying it cannot help.
+                raise
             except Exception as exc:
                 last = exc
                 self.client.close()
@@ -241,12 +253,18 @@ def main() -> int:
         print("Dry run complete; no connection or changes made.")
         return 0
 
+    if args.password is not None:
+        sys.stderr.write(
+            "deploy_dist: warning: a password on the command line is visible to other "
+            "processes and kept in shell history; omit -p to be prompted instead\n"
+        )
     password = args.password if args.password is not None else getpass.getpass("SSH password: ")
     radio = Radio(user, host, password, args.port, args.accept_new_host_key)
     stage = ""
     try:
         radio.connect()
-        candidate = radio.run("mktemp -d /tmp/standaloneradio-deploy.XXXXXX").strip()
+        # Not replayed: a retry after a lost reply would orphan a directory.
+        candidate = radio.run("mktemp -d /tmp/standaloneradio-deploy.XXXXXX", attempts=1).strip()
         if not re.fullmatch(r"/tmp/standaloneradio-deploy\.[A-Za-z0-9]+", candidate):
             raise RuntimeError(f"unsafe staging path returned by radio: {candidate!r}")
         stage = candidate
@@ -255,7 +273,7 @@ def main() -> int:
         # Extract locally and transfer each already-validated member. BusyBox
         # unzip on stock 7.7.3 can materialize images/radio.png as a literal
         # `images\radio.png` filename instead of a child of images/.
-        radio.run(f"mkdir {qstage}/files && mkdir {qstage}/files/images")
+        radio.run(f"mkdir -p {qstage}/files/images")
         with zipfile.ZipFile(package) as archive:
             for name in names:
                 relative = PurePosixPath(name)
@@ -263,19 +281,33 @@ def main() -> int:
                 if len(relative.parts) > 1:
                     remote_directory += "/" + "/".join(relative.parts[:-1])
                 radio.upload_bytes(archive.read(name), remote_directory, relative.name)
-        radio.run(f"mkdir -p {qtarget}/images")
-        for name in names:
-            source = f"{stage}/files/{name}"
-            target = f"{TARGET}/{name}"
-            radio.run(
-                f"cp {shlex.quote(source)} {shlex.quote(target + '.new')} && "
-                f"chmod 644 {shlex.quote(target + '.new')} && "
-                f"mv {shlex.quote(target + '.new')} {shlex.quote(target)}"
-            )
-        # Clean up the malformed filename left by deployer versions that used
-        # the target's BusyBox unzip. This happens only after all package files
-        # have been installed successfully.
-        radio.run("rm -f " + shlex.quote(TARGET + "/images\\radio.png"))
+        # Build the complete new applet beside the live one, then switch with
+        # two renames so a failure never leaves a mix of old and new modules.
+        # Dot-prefixed directories are skipped by the AppletManager scan.
+        parent, base = TARGET.rsplit("/", 1)
+        qnew = shlex.quote(f"{parent}/.{base}.new")
+        qold = shlex.quote(f"{parent}/.{base}.old")
+        modes = " ".join(shlex.quote(name) for name in names)
+        # Remove the malformed filename left by deployer versions that used
+        # the target's BusyBox unzip; it is dropped from the new tree only.
+        malformed = shlex.quote("images\\radio.png")
+        # Idempotent: restores an interrupted switch, then rebuilds from scratch.
+        # Existing files not in the package are kept, as before.
+        radio.run(
+            f"if [ ! -d {qtarget} ] && [ -d {qold} ]; then mv {qold} {qtarget}; fi && "
+            f"rm -rf {qnew} {qold} && mkdir -p {qnew} && "
+            f"if [ -d {qtarget} ]; then cp -pR {qtarget}/. {qnew}/; fi && "
+            f"cp -R {qstage}/files/. {qnew}/ && cd {qnew} && chmod 644 {modes} && "
+            f"rm -f {malformed} && sync"
+        )
+        # Not replayed: repeating the renames after a lost reply is unsafe.
+        # On failure the previous applet is moved back.
+        radio.run(
+            f"if [ -d {qtarget} ]; then mv {qtarget} {qold}; fi && "
+            f"if mv {qnew} {qtarget}; then rm -rf {qold}; sync; "
+            f"else if [ ! -d {qtarget} ] && [ -d {qold} ]; then mv {qold} {qtarget}; fi; false; fi",
+            attempts=1,
+        )
         if not args.no_restart:
             radio.run(
                 "nohup sh -c 'sleep 1; /etc/init.d/squeezeplay restart' "

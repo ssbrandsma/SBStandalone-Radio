@@ -14,8 +14,25 @@ assert(not parse(''))
 assert(not parse('<opml><body>'))
 assert(not parse('<html><body/></html>'))
 assert(not parse('<!DOCTYPE opml [<!ENTITY x "secret">]><opml><body/></opml>'))
+-- UTF-16LE without BOM: Expat auto-detects it, so the DTD guard must not be blind to it.
+local function utf16le(text) return (text:gsub(".",function(c) return c.."\0" end)) end
+local dtd16=utf16le('<?xml version="1.0" encoding="UTF-16"?><!DOCTYPE opml [<!ENTITY x "secret">]><opml><body><outline text="&x;" type="link" URL="http://example.com/a"/></body></opml>')
+local blocked,blockedErr=parse(dtd16)
+assert(not blocked and blockedErr:find("UTF-16",1,true),tostring(blockedErr))
+assert(not parse(utf16le(doc('<outline text="A"/>'))))
+assert(not parse(doc('<outline text="A\0"/>')))
+package.preload["jive.net.RequestHttp"]=function() return function() end end
+package.preload["jive.net.SocketHttp"]=function() return function() end end
+package.preload["applets.StandaloneRadio.Resolver"]=function() return {new=function() return {} end} end
+local Client=require("applets.StandaloneRadio.OpmlClient")
+local candidates,candidateErr=Client.streamCandidates("http://example.com/tune",dtd16)
+assert(not candidates and candidateErr:find("UTF-16",1,true),tostring(candidateErr))
 assert(not parse(doc(string.rep('<outline/>',20)),{nodes=10}))
 assert(not parse(doc(string.rep('<outline>',40)..string.rep('</outline>',40))))
+-- A quoted ">" must not hide nesting from the depth limit.
+local _,deepErr=parse(doc(string.rep('<outline text="/>">',40)..string.rep('</outline>',40)))
+assert(deepErr and deepErr:find("nesting",1,true),tostring(deepErr))
+assert(parse(doc(string.rep('<outline text="/>">',29)..string.rep('</outline>',29))))
 assert(not parse(doc('<outline/>'),{bytes=8}))
 assert(not parse('<opml><head><status>403</status></head><body/></opml>'))
 local f=assert(io.open('test/fixtures/opml/tunein-search.opml','rb'));local search=assert(parse(f:read('*a')));f:close()

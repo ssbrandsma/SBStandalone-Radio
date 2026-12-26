@@ -1,4 +1,4 @@
-local collectgarbage, io, ipairs, os, pcall, setmetatable, tonumber, tostring, type = collectgarbage, io, ipairs, os, pcall, setmetatable, tonumber, tostring, type
+local collectgarbage, io, ipairs, next, os, pcall, setmetatable, tonumber, tostring, type = collectgarbage, io, ipairs, next, os, pcall, setmetatable, tonumber, tostring, type
 
 local lfs = require("lfs")
 local string = require("string")
@@ -174,13 +174,10 @@ function RadioBrowser:_writeMetadata(code, count)
 	local temporary = metadataPath(code) .. ".tmp"
 	local file = io.open(temporary, "wb")
 	if not file then return false, "metadata write failed" end
-	file:write(body)
-	file:close()
-	if not os.rename(temporary, metadataPath(code)) then
-		os.remove(temporary)
-		return false, "metadata rename failed"
-	end
-	return true
+	local written = file:write(body)
+	if not file:close() or not written then os.remove(temporary); return false, "metadata write failed" end
+	-- The caller renames it together with the data file.
+	return temporary
 end
 
 function RadioBrowser:_forEach(directory, callback)
@@ -403,21 +400,41 @@ function RadioBrowser:refresh(code, callback, progress)
 	local function finish(err)
 		if self.refreshes[code] ~= request then return end
 		self.refreshes[code] = nil
-		closeFile(request.file)
+		local file = request.file
 		request.file = nil
+		if not err then
+			local ok, closed = pcall(function() return file:close() end)
+			if not ok or not closed then err = "station cache write failed" end
+		else closeFile(file) end
+		-- A mirror answering [] must not replace a good cache with an empty one.
+		if not err and request.count == 0 then err = "Radio Browser returned no stations" end
+		local metadataTemp, metadataErr
+		if not err then
+			metadataTemp, metadataErr = self:_writeMetadata(code, request.count)
+			if not metadataTemp then err = metadataErr end
+		end
 		if err then
 			os.remove(request.temporaryPath)
 			self.log:warn("StandaloneRadio: refresh country=", code, " failed: ", tostring(err))
 			callback(nil, err)
 			return
 		end
+		-- No metadata exists while data and metadata are swapped, so an
+		-- interrupted swap loads as "no cache", never as a mismatched count.
+		-- The derived popular list is rebuilt from the new data below.
+		os.remove(metadataPath(code))
+		os.remove(popularPath(code))
 		if not os.rename(request.temporaryPath, dataPath(code)) then
 			os.remove(request.temporaryPath)
+			os.remove(metadataTemp)
 			callback(nil, "station cache rename failed")
 			return
 		end
-		local saved, metadataErr = self:_writeMetadata(code, request.count)
-		if not saved then callback(nil, metadataErr); return end
+		if not os.rename(metadataTemp, metadataPath(code)) then
+			os.remove(metadataTemp)
+			callback(nil, "metadata rename failed")
+			return
+		end
 		local popularSaved, popularErr = self:_writePopular(code, request.popular)
 		if not popularSaved then self.log:warn("StandaloneRadio: ", tostring(popularErr)) end
 		os.remove(legacyPath(code))
@@ -440,7 +457,8 @@ function RadioBrowser:refresh(code, callback, progress)
 			if body == nil then return end
 			self.log:info("StandaloneRadio: response country=", code, " offset=", tostring(request.offset), " bytes=", tostring(#body))
 			local ok, page = pcall(function() return json.decode(body) end)
-			if not ok or type(page) ~= "table" then finish("invalid JSON"); return end
+			-- An object (for example an error document) is not a station page.
+			if not ok or type(page) ~= "table" or (#page == 0 and next(page) ~= nil) then finish("invalid JSON"); return end
 			local returned = #page
 			for _, item in ipairs(page) do
 				if compatible(item) then
@@ -448,7 +466,7 @@ function RadioBrowser:refresh(code, callback, progress)
 					if station then
 						local encoded, line = pcall(function() return json.encode(cacheRecord(station)) end)
 						if not encoded or not line then finish("station cache encode failed"); return end
-						request.file:write(line, "\n")
+						if not request.file:write(line, "\n") then finish("station cache write failed"); return end
 						request.count = request.count + 1
 						self:_addPopular(request.popular, station, 100)
 					end
