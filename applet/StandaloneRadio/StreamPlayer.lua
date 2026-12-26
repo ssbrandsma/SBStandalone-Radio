@@ -415,7 +415,8 @@ end
 
 
 function StreamPlayer:_handleDisconnect(reason, flush)
-	if self.intentionalStop or flush or not reason or not self.ownsPlayback or not self.desiredStation then
+	-- While a new connection is pending, a disconnect is the previous stream.
+	if self.intentionalStop or flush or not reason or not self.ownsPlayback or not self.desiredStation or self.pendingStation then
 		return
 	end
 	if self.hlsMetadata then self.hlsMetadata:stop() end
@@ -985,9 +986,8 @@ function StreamPlayer:_begin(station, reconnect)
 			return
 		end
 		if not playStation then
-			self.ownsPlayback = false
-			self.pendingStation = nil
-			self:_notifyState(station, "FAILED", false)
+			-- Terminal failure: release ownership and the previous stream.
+			self:stop("FAILED")
 			return
 		end
 		self.desiredStation = playStation
@@ -995,8 +995,9 @@ function StreamPlayer:_begin(station, reconnect)
 		Task("StandaloneRadioPlay", self, function()
 		local networkStation, transportErr = transportStation(playStation, self.log)
 		if not networkStation then
+			if not self:_isCurrent(generation, playStation) then return end
 			self.log:warn("StandaloneRadio: playback transport failed: ", tostring(transportErr))
-			self:_notifyState(playStation, "FAILED", false)
+			self:stop("FAILED")
 			return
 		end
 		self.log:info("StandaloneRadio: selected ", playStation.id)
@@ -1009,11 +1010,10 @@ function StreamPlayer:_begin(station, reconnect)
 			end
 			if not ip then
 				if trace then trace:finish("DNS failed: "..networkStation.host,"unknown") end
+				if not reconnect then self:stop("FAILED"); return end
 				self.pendingStation = nil
 				self:_notifyState(playStation, "FAILED", false)
-				if reconnect then
-					self:_scheduleReconnect(playStation, generation)
-				end
+				self:_scheduleReconnect(playStation, generation)
 				return
 			end
 

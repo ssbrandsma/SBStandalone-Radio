@@ -126,6 +126,30 @@ local function check(name,run)
     if not ok then failures[#failures+1]=name end
 end
 
+check("P-04 transport and DNS failures release ownership and the previous stream",function()
+    for _,case in ipairs({{url="http://radio.test:8000"},{url="http://down.test/live",dns="down.test"}}) do
+        local player,pb,log=fixture()
+        play(player,{id="old",url="http://radio.test/old"})
+        assert(pb.stream and player.ownsPlayback)
+        if case.dns then dns[case.dns]=false end
+        local stops=log.stops
+        player:start({id="new",url=case.url});runTasks()
+        assert(last(log.states)=="FAILED",case.url)
+        assert(not player.ownsPlayback and not player.pendingStation and not player.desiredStation
+            and not player.playbackActive,"terminal failure left Radio owning playback")
+        assert(log.stops>stops and not pb.stream,"previous stream kept playing under FAILED")
+        assert(pb.slimproto:send({opcode="RESP"}) and last(log.sent).opcode=="RESP","LMS packets stay suppressed")
+    end
+    -- DNS failure during a reconnect keeps retrying.
+    local player,pb,log=fixture()
+    play(player,{id="live",url="http://flaky.test/live"})
+    pb:_streamHttpHeaders("HTTP/1.0 200 OK\r\n\r\n")
+    dns["flaky.test"]=false
+    pb:_streamDisconnect(2,false)
+    fire(2000);runTasks()
+    assert(player.ownsPlayback and player.reconnectTimer and last(log.states)=="RECONNECTING")
+end)
+
 check("P-05 a failed station does not adopt the next native stream",function()
     local player,pb,log=fixture()
     probes[1]={status=200,headers={["Content-Type"]="text/html"}}
@@ -147,6 +171,16 @@ check("P-06 native redirects before Radio has ever played are left to LMS",funct
     pb.stream={}
     pb:_streamHttpHeaders("HTTP/1.1 302 Found\r\nLocation: http://cdn.test/next\r\n\r\n")
     assert(last(log.sent).opcode=="RESP" and not player.reconnectTimer and #log.states==0)
+end)
+
+check("Old stream disconnect while resolving does not schedule a restart",function()
+    local player,pb,log=fixture()
+    play(player,{id="old",url="http://radio.test/old"})
+    pb:_streamHttpHeaders("HTTP/1.0 200 OK\r\n\r\n")
+    probes[1]={hold=true}
+    player:start({id="new",url="http://radio.test/new"})
+    pb:_streamDisconnect(2,false)
+    assert(not player.reconnectTimer,"stale disconnect armed a restart of the new station")
 end)
 
 check("P-13 ownership hook failures keep their diagnostic",function()
