@@ -221,6 +221,20 @@ check("P-08 redirects do not replace the selected station URL",function()
     assert(player:getCurrentStation().url=="http://lb.test/live","transient URL exposed as current station")
 end)
 
+check("P-11 Play while playing keeps the stream",function()
+    local player,pb,log=fixture()
+    local station={id="live",url="http://radio.test/live"}
+    play(player,station)
+    pb:_streamHttpHeaders("HTTP/1.0 200 OK\r\n\r\n")
+    local generation,stops,selected=player.stationGeneration,log.stops,log.selected
+    assert(player:play())
+    runTasks()
+    assert(player.stationGeneration==generation and log.stops==stops and log.selected==selected and pb.stream,
+        "Play restarted an already playing stream")
+    player:stop()
+    assert(player:play() and player.lastStation==station and log.selected==selected+1)
+end)
+
 check("Old stream disconnect while resolving does not schedule a restart",function()
     local player,pb,log=fixture()
     play(player,{id="old",url="http://radio.test/old"})

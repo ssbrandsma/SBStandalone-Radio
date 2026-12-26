@@ -1136,11 +1136,13 @@ function StreamPlayer:play()
         -- trigger a second resume before healthy audio or a new auto-pause.
         self:_notifyState(self.desiredStation,"PLAYING",false);return true
     end
-	if self.desiredStation then
-		return self:start(self.desiredStation)
+	-- Like stock "mode play", Play while playing or connecting is a no-op.
+	if self.desiredStation and (self.playbackActive or self.pendingStation) then
+		return true
 	end
-	if self.lastStation then
-		return self:start(self.lastStation)
+	local station = self.lastStation or self.desiredStation
+	if station then
+		return self:start(station)
 	end
 	return false
 end
