@@ -629,6 +629,7 @@ end
 function StreamPlayer:_startHlsMetadata(session)
 	if not session then return end
 	self.hlsMetadata=self.hlsMetadata or HlsMetadata.new({
+		log=self.log,
 		current=function(generation)
 			return generation==self.generation and self.ownsPlayback and
 				self.desiredStation and self.desiredStation.hls and not self.intentionalStop
