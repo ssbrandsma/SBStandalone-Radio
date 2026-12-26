@@ -1,6 +1,9 @@
 -- Host-side lifecycle tests. The target uses Lua 5.1's module(); provide the
 -- small compatibility shim needed by development Lua versions.
 if not module then
+	--- Lua 5.2+ shim for module(): registers a table in package.loaded and
+	--- installs it (falling back to _G) as the calling chunk's _ENV.
+	---@param name string Module name.
 	function module(name)
 		local target = package.loaded[name] or {}
 		package.loaded[name] = target
@@ -22,22 +25,34 @@ if not module then
 end
 
 local root = "./applet/StandaloneRadio/"
+--- Module loader that runs the real StreamMetadata.lua as a module file.
+---@return table StreamMetadata Module registered in package.loaded.
 package.preload["applets.StandaloneRadio.StreamMetadata"] = function()
 	assert(loadfile(root .. "StreamMetadata.lua"))(
 		"applets.StandaloneRadio.StreamMetadata"
 	)
 	return package.loaded["applets.StandaloneRadio.StreamMetadata"]
 end
+--- Module loader that runs the real UrlTransport.lua.
+---@return table UrlTransport Module returned by the file.
 package.preload["applets.StandaloneRadio.UrlTransport"] = function()
 	return assert(loadfile(root .. "UrlTransport.lua"))()
 end
 
 local decoded = {}
+--- Module loader for a stub json that passes tables through.
+---@return table json Stub with encode and decode.
 package.preload.json = function()
 	return {
+		--- Identity json.encode: requests keep their payload as a Lua table.
+		---@param value any Value to encode.
+		---@return any value The value unchanged.
 		encode = function(value)
 			return value
 		end,
+		--- Fake json.decode: tables pass through, string keys map via decoded.
+		---@param value table|string Payload table, or a key set by respond.
+		---@return table|nil value Decoded response.
 		decode = function(value)
 			if type(value) == "table" then
 				return value
@@ -47,6 +62,8 @@ package.preload.json = function()
 	}
 end
 
+--- Module loader that runs the real StandaloneBaseNowPlaying.lua.
+---@return table StandaloneBaseNowPlaying Module registered in package.loaded.
 package.preload["applets.StandaloneRadio.StandaloneBaseNowPlaying"] = function()
 	assert(loadfile(root .. "StandaloneBaseNowPlaying.lua"))(
 		"applets.StandaloneRadio.StandaloneBaseNowPlaying"
@@ -57,6 +74,9 @@ end
 local metadata = require("applets.StandaloneRadio.StreamMetadata")
 local api = require("applets.StandaloneRadio.StandaloneBaseNowPlaying")
 
+--- Asserts two values are equal, reporting both on failure.
+---@param actual any Observed value.
+---@param expected any Expected value.
 local function equal(actual, expected)
 	assert(
 		actual == expected,
@@ -84,11 +104,22 @@ assert(string.match(customId, "^radio:url:%d+$"))
 assert(not string.find(customId, "password", 1, true))
 
 local pending, requests = {}, {}
+--- Fake HTTP transport that records the request and queues its callback.
+---@param method string HTTP method.
+---@param path string API path.
+---@param payload table|nil Request body (unencoded).
+---@param callback fun(status: integer|nil, body: string|nil, err: string|nil)
+---   Completion callback, answered later by respond.
 local function transport(method, path, payload, callback)
 	requests[#requests + 1] =
 		{ method = method, path = path, payload = payload }
 	pending[#pending + 1] = callback
 end
+--- Answers the oldest pending request with a status and decoded value.
+---
+--- Stores value in decoded under a fresh key and passes that key as the body.
+---@param status integer HTTP status code.
+---@param value table Decoded response body.
 local function respond(status, value)
 	local callback = table.remove(pending, 1)
 	assert(callback, "no pending HTTP request")
@@ -96,12 +127,17 @@ local function respond(status, value)
 	decoded[key] = value
 	callback(status, key, nil)
 end
+--- Returns the API path of a recorded request.
+---@param index integer Request index in requests.
+---@return string path Request path.
 local function path(index)
 	return requests[index].path
 end
 
 local client = api.new({
 	request = transport,
+	--- Reports that the Radio owns playback.
+	---@return boolean owner Always true.
 	isPlaybackOwner = function()
 		return true
 	end,
@@ -205,17 +241,29 @@ equal(api.mapState("PLAYING"), "playing")
 local pending2, requests2 = {}, {}
 local published2 = 0
 local client2 = api.new({
+	--- Fake HTTP transport for client2 that records and queues requests.
+	---@param method string HTTP method (unused).
+	---@param requestPath string API path.
+	---@param payload table|nil Request body.
+	---@param callback function Completion callback, answered by respond2.
 	request = function(method, requestPath, payload, callback)
 		requests2[#requests2 + 1] = { path = requestPath, payload = payload }
 		pending2[#pending2 + 1] = callback
 	end,
+	--- Reports that the Radio owns playback.
+	---@return boolean owner Always true.
 	isPlaybackOwner = function()
 		return true
 	end,
+	--- Counts native player restaging notifications.
 	onPublished = function()
 		published2 = published2 + 1
 	end,
 })
+--- Answers the oldest pending client2 request.
+---@param status integer|nil HTTP status code.
+---@param value table|nil Response body passed as is.
+---@param err string|nil Transport error.
 local function respond2(status, value, err)
 	local callback = table.remove(pending2, 1)
 	assert(callback, "no pending client2 request")
@@ -323,13 +371,24 @@ equal(#requests2, 8)
 -- pending backoff and immediately claims the latest station.
 local pending3, requests3, timers3 = {}, {}, {}
 local client3 = api.new({
+	--- Fake HTTP transport for client3 that records and queues requests.
+	---@param method string HTTP method (unused).
+	---@param requestPath string API path.
+	---@param payload table|nil Request body.
+	---@param callback function Completion callback.
 	request = function(method, requestPath, payload, callback)
 		requests3[#requests3 + 1] = { path = requestPath, payload = payload }
 		pending3[#pending3 + 1] = callback
 	end,
+	--- Timer factory that records fake timers in timers3.
+	---@param delay number Timer delay in milliseconds.
+	---@param callback function Timer callback.
+	---@return table timer Fake timer.
 	timerFactory = function(delay, callback)
 		local timer = { delay = delay, callback = callback, stopped = false }
+		--- No-op timer start.
 		function timer:start() end
+		--- Marks the fake timer as stopped.
 		function timer:stop()
 			self.stopped = true
 		end
@@ -349,6 +408,7 @@ local timed = api.new({ request = function() end })
 timed.station = a
 timed.stationGeneration = 7
 timed.stationArtwork = "http://logo.example/station.png"
+--- No-op sync so updateTimedMetadata only changes local state.
 timed._sync = function() end
 equal(
 	timed:updateTimedMetadata({
@@ -429,6 +489,7 @@ local episode = {
 local pc = api.new({ request = function() end })
 pc.station = episode
 pc.stationGeneration = 1
+--- No-op sync so podcast updates only change local state.
 pc._sync = function() end
 pc.desiredState = "playing"
 pc.stationArtwork = "http://example.org/episode.jpg"
@@ -481,13 +542,24 @@ assert(
 -- completes instead of waiting for an unrelated event.
 local pending4, requests4, timers4 = {}, {}, {}
 local client4 = api.new({
+	--- Fake HTTP transport for client4 that records and queues requests.
+	---@param method string HTTP method (unused).
+	---@param requestPath string API path.
+	---@param payload table|nil Request body.
+	---@param callback function Completion callback, answered by respond4.
 	request = function(method, requestPath, payload, callback)
 		requests4[#requests4 + 1] = { path = requestPath, payload = payload }
 		pending4[#pending4 + 1] = callback
 	end,
+	--- Timer factory that records fake timers in timers4.
+	---@param delay number Timer delay in milliseconds.
+	---@param callback function Timer callback.
+	---@return table timer Fake timer.
 	timerFactory = function(delay, callback)
 		local timer = { delay = delay, callback = callback }
+		--- No-op timer start.
 		function timer:start() end
+		--- Marks the fake timer as stopped.
 		function timer:stop()
 			self.stopped = true
 		end
@@ -495,6 +567,9 @@ local client4 = api.new({
 		return timer
 	end,
 })
+--- Answers the oldest pending client4 request.
+---@param status integer HTTP status code.
+---@param value table Response body passed as is.
 local function respond4(status, value)
 	table.remove(pending4, 1)(status, value, nil)
 end

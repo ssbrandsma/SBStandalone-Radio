@@ -3,9 +3,18 @@
 local http = dofile("test/fixtures/jive-http.lua")
 local PNG = "\137PNG\r\n\026\n" .. string.rep("p", 100)
 local files, removed, failWrites = {}, {}, false
+--- Module loader for a stub lfs backed by the in-memory files table.
+---@return table lfs Stub with mkdir and attributes.
 package.preload.lfs = function()
 	return {
+		--- No-op lfs.mkdir stub.
 		mkdir = function() end,
+		--- Fake lfs.attributes: reports sizes and modes for in-memory files.
+		---
+		--- Paths without an extension are treated as existing directories.
+		---@param path string File system path.
+		---@param attr string Attribute name ("size" or "mode").
+		---@return integer|string|nil value Size, "file", "directory", or nil.
 		attributes = function(path, attr)
 			if files[path] then
 				return attr == "size" and #files[path] or "file"
@@ -16,15 +25,26 @@ package.preload.lfs = function()
 		end,
 	}
 end
+--- Module loader for a stub jive.net.Process whose read does nothing.
+---@return function constructor Returns a process stub.
 package.preload["jive.net.Process"] = function()
 	return function()
 		return { read = function() end }
 	end
 end
+--- Module loader for a stub Resolver that resolves each host to itself.
+---@return table Resolver Stub module with new.
 package.preload["applets.StandaloneRadio.Resolver"] = function()
 	return {
+		--- Creates a stub resolver instance.
+		---@return table resolver Object with a synchronous resolve method.
 		new = function()
 			return {
+				--- Calls back immediately with the host unchanged.
+				---@param _ table Resolver instance (unused).
+				---@param host string Host name to resolve.
+				---@param callback fun(address: string) Receives the host as its
+				---   address.
 				resolve = function(_, host, callback)
 					callback(host)
 				end,
@@ -33,11 +53,24 @@ package.preload["applets.StandaloneRadio.Resolver"] = function()
 	}
 end
 local fakeIO = {
+	--- Fake io.open over the in-memory files table.
+	---
+	--- Write mode ("wb") starts an empty buffer that is committed to files on
+	--- close unless failWrites is set; read mode returns nil for missing files.
+	---@param path string File path.
+	---@param mode string Open mode.
+	---@return table|nil handle Fake file handle, or nil when the file is
+	---   missing.
 	open = function(path, mode)
 		local handle = { buffer = mode == "wb" and "" or files[path] }
 		if not handle.buffer then
 			return nil
 		end
+		--- Appends data to the buffer, or fails like a full disk when
+		--- failWrites is set.
+		---@param data string Bytes to write.
+		---@return table|nil handle The handle, or nil on simulated failure.
+		---@return string|nil err Error message on simulated failure.
 		function handle:write(data)
 			if failWrites then
 				return nil, "No space left on device"
@@ -45,9 +78,15 @@ local fakeIO = {
 			self.buffer = self.buffer .. data
 			return self
 		end
+		--- Returns the first count bytes of the buffer.
+		---@param count integer Number of bytes to read.
+		---@return string data Buffered bytes.
 		function handle:read(count)
 			return self.buffer:sub(1, count)
 		end
+		--- Closes the handle, committing a write-mode buffer unless failWrites
+		--- is set.
+		---@return boolean ok Always true.
 		function handle:close()
 			if mode == "wb" and not failWrites then
 				files[path] = self.buffer
@@ -59,10 +98,16 @@ local fakeIO = {
 }
 local fakeOS = {
 	time = os.time,
+	--- Fake os.remove that records the path and deletes it from files.
+	---@param path string File to remove.
 	remove = function(path)
 		removed[#removed + 1] = path
 		files[path] = nil
 	end,
+	--- Fake os.rename that moves an entry within the files table.
+	---@param from string Source path.
+	---@param to string Destination path.
+	---@return boolean ok Always true.
 	rename = function(from, to)
 		files[to], files[from] = files[from], nil
 		return true
@@ -77,23 +122,37 @@ local log = { info = function() end, warn = function() end }
 local failedChecks = 0
 local cache = LogoCache.new({
 	log = log,
+	--- Fixed clock for the cache under test.
+	---@return number now Always 0.
 	clock = function()
 		return 0
 	end,
 	httpsProxyStatus = {
+		--- Counts proxy transport failures reported by the cache.
 		transportFailed = function()
 			failedChecks = failedChecks + 1
 		end,
 	},
 	logoSearchClient = {
+		--- Returns the logo search URL template.
+		---@return string url Template containing {QUERY}.
 		searchUrl = function()
 			return "http://search.test/?q={QUERY}"
 		end,
+		--- Fake directory fetch that always reports no match.
+		---@param _ table Client instance (unused).
+		---@param url string Requested URL (unused).
+		---@param callback fun(result: nil, err: string) Receives (nil, "no
+		---   match").
 		fetchDirectory = function(_, url, callback)
 			callback(nil, "no match")
 		end,
 	},
 })
+--- Runs LogoCache:_download for station "s" and records its completion.
+---@param url string Logo URL to download.
+---@return integer calls Number of times the completion callback ran.
+---@return string|nil result Path passed to the last completion, if any.
 local function download(url)
 	local calls, result = 0, nil
 	cache:_download(
@@ -219,6 +278,7 @@ local Status = require("applets.StandaloneRadio.HttpsProxyStatus")
 local warnings = 0
 local status = Status.new({
 	log = log,
+	--- Counts proxy-unavailable warnings.
 	onUnavailable = function()
 		warnings = warnings + 1
 	end,
@@ -248,8 +308,13 @@ print(
 )
 
 -- Track artwork: a newer title cancels the older lookup's socket.
+--- Module loader for a stub json whose decode wraps the body as a picture.
+---@return table json Stub with decode.
 package.preload.json = function()
 	return {
+		--- Fake json.decode returning the raw body as the picture field.
+		---@param body string Response body.
+		---@return table data Table of the form { picture = body }.
 		decode = function(body)
 			return { picture = body }
 		end,
@@ -259,6 +324,10 @@ local Track = require("applets.StandaloneRadio.TrackArtwork")
 local found = {}
 local track = Track.new({
 	log = log,
+	--- Records each artwork URL reported by TrackArtwork.
+	---@param _ any Station (unused).
+	---@param _ any Lookup key (unused).
+	---@param url string Artwork URL found.
 	onArtworkUrl = function(_, _, url)
 		found[#found + 1] = url
 	end,

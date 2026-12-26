@@ -54,13 +54,25 @@ local SUPPORTED_CODECS = {
 	["mp3"] = true,
 }
 
+--- Converts a value to a string and strips surrounding whitespace.
+---
+---@param value any Value to trim; nil becomes "".
+---@return string trimmed Trimmed string.
+---@return integer count gsub substitution count (always 1).
 local function trim(value)
 	return tostring(value or ""):gsub("^%s*(.-)%s*$", "%1")
 end
+--- Tells whether a Radio Browser flag field is set (1, "1" or true).
+---
+---@param value any Flag value from the API or cache.
+---@return boolean set True when the flag is set.
 local function isOne(value)
 	return value == 1 or value == "1" or value == true
 end
 
+--- Creates every missing directory along an absolute path.
+---
+---@param path string Absolute directory path.
 local function ensureDir(path)
 	local current = ""
 	for part in string.gmatch(path, "[^/]+") do
@@ -71,22 +83,49 @@ local function ensureDir(path)
 	end
 end
 
+--- Returns the cache file path prefix for a country.
+---
+---@param code string ISO country code.
+---@return string base Path without extension.
 local function cacheBase(code)
 	return CACHE_DIR .. "/station-cache-" .. code
 end
+--- Returns the JSON-lines station cache path for a country.
+---
+---@param code string ISO country code.
+---@return string path Path ending in ".jsonl".
 local function dataPath(code)
 	return cacheBase(code) .. ".jsonl"
 end
+--- Returns the cached popular-stations list path for a country.
+---
+---@param code string ISO country code.
+---@return string path Path ending in ".popular.jsonl".
 local function popularPath(code)
 	return cacheBase(code) .. ".popular.jsonl"
 end
+--- Returns the cache metadata file path for a country.
+---
+---@param code string ISO country code.
+---@return string path Path ending in ".meta.json".
 local function metadataPath(code)
 	return cacheBase(code) .. ".meta.json"
 end
+--- Returns the obsolete single-file JSON cache path for a country.
+---
+---@param code string ISO country code.
+---@return string path Path ending in ".json", removed after a refresh.
 local function legacyPath(code)
 	return cacheBase(code) .. ".json"
 end
 
+--- Tells whether a Radio Browser API item can be played by the radio.
+---
+--- Requires a name, stationuuid, supported codec, http(s) URL and a passing
+--- last check; HLS streams are accepted only for AAC, AAC+ and MP3.
+---
+---@param item any Decoded station object from the API.
+---@return boolean compatible True when the station should be cached.
 local function compatible(item)
 	if type(item) ~= "table" then
 		return false
@@ -109,6 +148,12 @@ local function compatible(item)
 		)
 end
 
+--- Converts a Radio Browser item into a normalised station table.
+---
+---@param item table API item or cache record expanded by recordStation.
+---@param countrycode string|nil Country code to store; defaults to the
+--- item's countrycode.
+---@return table|nil station Station, or nil when normalisation fails.
 local function toStation(item, countrycode)
 	local url = trim(item.url_resolved)
 	if url == "" then
@@ -135,6 +180,10 @@ local function toStation(item, countrycode)
 	return Stations.normalize(station) and station or nil
 end
 
+--- Serialises a station into the compact array stored per cache line.
+---
+---@param station table Station built by toStation.
+---@return table record Positional array of station fields.
 local function cacheRecord(station)
 	return {
 		station.stationuuid,
@@ -153,6 +202,11 @@ local function cacheRecord(station)
 	}
 end
 
+--- Rebuilds a station from a compact cache record.
+---
+---@param record any Decoded cache line (array produced by cacheRecord).
+---@param countrycode string Country code of the cache.
+---@return table|nil station Station, or nil for invalid records.
 local function recordStation(record, countrycode)
 	if type(record) ~= "table" then
 		return nil
@@ -175,11 +229,21 @@ local function recordStation(record, countrycode)
 	}, countrycode)
 end
 
+--- Sort comparator ordering stations by lower-case name, then stationuuid.
+---
+---@param a table First station.
+---@param b table Second station.
+---@return boolean less True when a sorts before b.
 local function sortByName(a, b)
 	local an, bn = string.lower(a.name or ""), string.lower(b.name or "")
 	return an == bn and (a.stationuuid or "") < (b.stationuuid or "") or an < bn
 end
 
+--- Sort comparator ordering by click count, then votes, then name.
+---
+---@param a table First station.
+---@param b table Second station.
+---@return boolean more True when a is more popular than b.
 local function morePopular(a, b)
 	if (a.clickcount or 0) ~= (b.clickcount or 0) then
 		return (a.clickcount or 0) > (b.clickcount or 0)
@@ -190,14 +254,25 @@ local function morePopular(a, b)
 	return sortByName(a, b)
 end
 
+--- Creates a Jive SocketHttp to a resolved API address with our User-Agent.
+---
+---@param ip string Resolved IP address.
+---@param port integer TCP port.
+---@return table http Jive SocketHttp instance.
 local function newSocket(ip, port)
 	local http = SocketHttp(jnt, ip, port, "StandaloneRadioRadioBrowser")
+	--- Returns the extra request headers sent on this socket.
+	---
+	---@return table headers Header table with the User-Agent.
 	http.t_getSendHeaders = function()
 		return { ["User-Agent"] = USER_AGENT }
 	end
 	return http
 end
 
+--- Closes a file handle, ignoring nil handles and close errors.
+---
+---@param file file*|nil File to close.
 local function closeFile(file)
 	if file then
 		pcall(function()
@@ -206,6 +281,10 @@ local function closeFile(file)
 	end
 end
 
+--- Creates a Radio Browser client and ensures the cache directory exists.
+---
+---@param options table Field log (Jive logger).
+---@return table client RadioBrowser instance.
 function new(options)
 	ensureDir(CACHE_DIR)
 	return setmetatable({
@@ -215,6 +294,16 @@ function new(options)
 	}, RadioBrowser)
 end
 
+--- Starts an HTTP GET for a URL on an already resolved IP address.
+---
+--- The socket is stored in self[slot] (default "http"), replacing any
+--- previous one. On an invalid URL the sink is called with an error.
+---
+---@param ip string Resolved IP address.
+---@param url string Request URL.
+---@param sink fun(body: string|nil, err: string|nil) RequestHttp sink.
+---@param headers table|nil Extra request headers; Host is added.
+---@param slot string|nil Field name to keep the socket in.
 function RadioBrowser:_fetchWithIp(ip, url, sink, headers, slot)
 	local target, targetErr = UrlTransport.forRequest(url, self.log)
 	if not target then
@@ -229,6 +318,13 @@ function RadioBrowser:_fetchWithIp(ip, url, sink, headers, slot)
 	self[slot or "http"]:fetch(request)
 end
 
+--- Loads a country's station cache metadata.
+---
+---@param code string ISO country code.
+---@return table|nil directory Fields countrycode, count and path, or nil
+--- when no compatible cache exists.
+---@return boolean stale True when older than a day (or of unknown age).
+---@return string|nil err Reason the cache is unusable.
 function RadioBrowser:loadCache(code)
 	if not json then
 		return nil, false, "JSON support unavailable"
@@ -276,6 +372,14 @@ function RadioBrowser:loadCache(code)
 	return directory, stale
 end
 
+--- Writes new cache metadata to a temporary file.
+---
+--- The caller renames the temporary file together with the data file.
+---
+---@param code string ISO country code.
+---@param count integer Number of cached stations.
+---@return string|false temporary Temporary file path, or false on failure.
+---@return string|nil err Encode or write error.
 function RadioBrowser:_writeMetadata(code, count)
 	local ok, body = pcall(function()
 		return json.encode({
@@ -302,6 +406,16 @@ function RadioBrowser:_writeMetadata(code, count)
 	return temporary
 end
 
+--- Calls a function for each valid station in a cache file.
+---
+--- Undecodable lines are skipped; iteration stops when the callback returns
+--- false. Runs a GC step every PAGE_SIZE lines.
+---
+---@param directory table|nil Cache directory from loadCache or refresh.
+---@param callback fun(station: table, lineNumber: integer): boolean|nil
+--- Station visitor.
+---@return boolean ok False when the cache cannot be opened.
+---@return string|nil err Error message.
 function RadioBrowser:_forEach(directory, callback)
 	if not directory or not directory.path then
 		return false, "station cache unavailable"
@@ -330,6 +444,13 @@ function RadioBrowser:_forEach(directory, callback)
 	return true
 end
 
+--- Reads a page of stations from a cache file synchronously.
+---
+---@param directory table|nil Cache directory with path and countrycode.
+---@param offset integer|nil Number of lines to skip (default 0).
+---@param limit integer|nil Maximum stations to return (default 100).
+---@return table[]|nil stations Stations, or nil when the cache is missing.
+---@return string|nil err Error message.
 function RadioBrowser:readPage(directory, offset, limit)
 	offset = tonumber(offset) or 0
 	limit = tonumber(limit) or 100
@@ -363,6 +484,13 @@ function RadioBrowser:readPage(directory, offset, limit)
 	return stations
 end
 
+--- Searches station names in a cache synchronously (case-insensitive).
+---
+---@param directory table|nil Cache directory.
+---@param query string Substring to find; empty returns no stations.
+---@param limit integer|nil Maximum matches (default 250).
+---@return table[]|nil stations Matches, or nil when the cache is missing.
+---@return string|nil err Error message.
 function RadioBrowser:search(directory, query, limit)
 	local needle = string.lower(trim(query))
 	local stations = {}
@@ -378,6 +506,9 @@ function RadioBrowser:search(directory, query, limit)
 	return ok and stations or nil, err
 end
 
+--- Cancels an asynchronous search: stops its timer and closes its file.
+---
+--- The search callback is not called.
 function RadioBrowser:cancelSearch()
 	local request = self.searchRequest
 	if not request then
@@ -390,6 +521,17 @@ function RadioBrowser:cancelSearch()
 	closeFile(request.file)
 end
 
+--- Searches station names in a cache incrementally from a Jive Timer.
+---
+--- Cancels other scans, then reads SEARCH_CHUNK_SIZE lines every 10 ms and
+--- decodes only lines containing the needle. The callback fires once with
+--- the matches (or an error) unless the search is cancelled.
+---
+---@param directory table|nil Cache directory.
+---@param query string Substring to find; empty calls back with {}.
+---@param limit integer|nil Maximum matches (default 250).
+---@param callback fun(stations: table[]|nil, err: string|nil) Result.
+---@return boolean started True when a scan started or completed at once.
 function RadioBrowser:searchAsync(directory, query, limit, callback)
 	self:cancelSearch()
 	self:cancelPopular()
@@ -418,6 +560,9 @@ function RadioBrowser:searchAsync(directory, query, limit, callback)
 		tostring(directory.count or 0)
 	)
 
+	--- Ends the search, releases its file and reports the result once.
+	---
+	---@param err string|nil Error to report instead of the matches.
 	local function finish(err)
 		if self.searchRequest ~= request then
 			return
@@ -442,6 +587,7 @@ function RadioBrowser:searchAsync(directory, query, limit, callback)
 		callback(err and nil or request.matches, err)
 	end
 
+	--- Timer callback that scans the next chunk of cache lines for matches.
 	local function processChunk()
 		for _ = 1, SEARCH_CHUNK_SIZE do
 			local line = request.file:read("*l")
@@ -482,6 +628,12 @@ function RadioBrowser:searchAsync(directory, query, limit, callback)
 	return true
 end
 
+--- Returns the most popular stations of a cache synchronously.
+---
+---@param directory table|nil Cache directory.
+---@param limit integer|nil Maximum stations (default 100).
+---@return table[]|nil stations Stations by popularity, or nil on error.
+---@return string|nil err Error message.
 function RadioBrowser:popular(directory, limit)
 	limit = tonumber(limit) or 100
 	local stations = {}
@@ -491,6 +643,11 @@ function RadioBrowser:popular(directory, limit)
 	return ok and stations or nil, err
 end
 
+--- Inserts a station into a popularity-sorted list capped at limit.
+---
+---@param stations table[] List kept sorted by morePopular; modified.
+---@param station table Candidate station.
+---@param limit integer Maximum list length.
 function RadioBrowser:_addPopular(stations, station, limit)
 	if #stations >= limit and not morePopular(station, stations[#stations]) then
 		return
@@ -508,6 +665,7 @@ function RadioBrowser:_addPopular(stations, station, limit)
 	end
 end
 
+--- Cancels an asynchronous popular scan without calling its callback.
 function RadioBrowser:cancelPopular()
 	local request = self.popularRequest
 	if not request then
@@ -520,6 +678,16 @@ function RadioBrowser:cancelPopular()
 	closeFile(request.file)
 end
 
+--- Returns the most popular stations, scanning incrementally if needed.
+---
+--- Uses the precomputed popular list when present (callback fires at once);
+--- otherwise cancels other scans and processes POPULAR_CHUNK_SIZE lines
+--- every 10 ms from a Jive Timer.
+---
+---@param directory table|nil Cache directory.
+---@param limit integer|nil Maximum stations (default 100).
+---@param callback fun(stations: table[]|nil, err: string|nil) Result.
+---@return boolean started True when results were or will be delivered.
 function RadioBrowser:popularAsync(directory, limit, callback)
 	self:cancelPopular()
 	self:cancelSearch()
@@ -551,6 +719,9 @@ function RadioBrowser:popularAsync(directory, limit, callback)
 		tostring(directory.count or 0)
 	)
 
+	--- Ends the popular scan, releases its file and reports the result once.
+	---
+	---@param err string|nil Error to report instead of the stations.
 	local function finish(err)
 		if self.popularRequest ~= request then
 			return
@@ -573,6 +744,7 @@ function RadioBrowser:popularAsync(directory, limit, callback)
 		callback(err and nil or request.stations, err)
 	end
 
+	--- Timer callback that ranks the next chunk of cache lines by popularity.
 	local function processChunk()
 		for _ = 1, POPULAR_CHUNK_SIZE do
 			local line = request.file:read("*l")
@@ -597,6 +769,12 @@ function RadioBrowser:popularAsync(directory, limit, callback)
 	return true
 end
 
+--- Writes the precomputed popular-stations cache file atomically.
+---
+---@param code string ISO country code.
+---@param stations table[]|nil Stations to store, most popular first.
+---@return boolean ok True when the file was written and renamed.
+---@return string|nil err Error message.
 function RadioBrowser:_writePopular(code, stations)
 	local path = popularPath(code)
 	local temporary = path .. ".tmp"
@@ -623,6 +801,17 @@ function RadioBrowser:_writePopular(code, stations)
 	return true
 end
 
+--- Downloads a country's stations from Radio Browser into the cache.
+---
+--- Resolves the API host, fetches pages of PAGE_SIZE stations, writes
+--- compatible ones as JSON lines to a temporary file and finally swaps in
+--- data, metadata and popular files. An empty result keeps the old cache.
+---
+---@param code string ISO country code.
+---@param callback fun(directory: table|nil, err: string|nil) Called once
+--- when the refresh finishes or fails (not when already running).
+---@param progress fun(count: integer)|nil Called after each page.
+---@return boolean started False when already running or failed at once.
 function RadioBrowser:refresh(code, callback, progress)
 	if self.refreshes[code] then
 		return false
@@ -647,6 +836,9 @@ function RadioBrowser:refresh(code, callback, progress)
 	self.refreshes[code] = request
 	self.log:info("StandaloneRadio: refresh country=", code, " start")
 
+	--- Completes the refresh: closes the file and swaps or discards caches.
+	---
+	---@param err string|nil Failure reason, or nil on success.
 	local function finish(err)
 		if self.refreshes[code] ~= request then
 			return
@@ -722,6 +914,9 @@ function RadioBrowser:refresh(code, callback, progress)
 		callback(directory)
 	end
 
+	--- Requests the next page of stations and processes its JSON body.
+	---
+	---@param ip string Resolved API address.
 	local function fetchPage(ip)
 		local path = "/json/stations/search?countrycode="
 			.. code
@@ -825,6 +1020,11 @@ function RadioBrowser:refresh(code, callback, progress)
 	return true
 end
 
+--- Reports a play of a Radio Browser station to the click counter API.
+---
+--- Fire-and-forget: failures are only logged. Other sources are ignored.
+---
+---@param station table|nil Station that started playing.
 function RadioBrowser:recordClick(station)
 	if
 		not station

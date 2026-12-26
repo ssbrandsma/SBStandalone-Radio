@@ -1,4 +1,10 @@
 if not module then
+	--- Minimal Lua 5.2+ shim for Lua 5.1's module().
+	---
+	--- Registers (or reuses) package.loaded[name] and makes it the calling
+	--- chunk's _ENV, falling back to _G for globals, so module-style applet
+	--- files can be loaded on newer interpreters.
+	---@param name string Module name to register.
 	function module(name)
 		local target = package.loaded[name] or {}
 		package.loaded[name] = target
@@ -19,8 +25,17 @@ if not module then
 end
 
 local captured
+--- Module loader for a fake lxp.lom that captures the XML it is given.
+---@return table lom Module whose parse returns a fixed OPML tree.
 package.preload["lxp.lom"] = function()
 	return {
+		--- Fake lxp.lom.parse that stores the input in `captured`.
+		---
+		--- Returns a fixed document tree so the test can inspect both the text
+		--- handed to LuaExpat and how the parser decodes entities in the
+		--- result.
+		---@param xml string XML text after the parser's entity normalisation.
+		---@return table tree LOM-style OPML tree.
 		parse = function(xml)
 			captured = xml
 			return {

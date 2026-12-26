@@ -19,14 +19,32 @@ local MAX_BYTES = 256 * 1024
 local MAX_STATIONS = 250
 local CODECS = { auto = true, mp3 = true, aac = true, ogg = true, flac = true }
 
+--- Strips leading and trailing whitespace from a value.
+---
+--- Note: returns both results of string.gsub (string and match count).
+---
+---@param value any Value to trim; nil becomes "".
+---@return string trimmed Trimmed string.
+---@return integer count Number of gsub substitutions (always 1).
 local function trim(value)
 	return tostring(value or ""):gsub("^%s*(.-)%s*$", "%1")
 end
 
+--- Tells whether a value is an integral, non-NaN number.
+---
+---@param value any Value to test.
+---@return boolean integer True for numbers with no fractional part.
 local function integer(value)
 	return type(value) == "number" and value == value and value % 1 == 0
 end
 
+--- Validates that a string is well-formed UTF-8 without control characters.
+---
+--- Rejects overlong encodings, surrogates, code points above U+10FFFF and
+--- C0 controls other than tab, LF and CR.
+---
+---@param value any Value to check; non-strings are invalid.
+---@return boolean valid True when the string is acceptable.
 local function validUtf8(value)
 	if type(value) ~= "string" then
 		return false
@@ -74,6 +92,12 @@ local function validUtf8(value)
 	return true
 end
 
+--- Validates a configuration string field.
+---
+---@param value any Field value.
+---@param maximum integer Maximum length in bytes.
+---@param required boolean|nil When true, the empty string is rejected.
+---@return boolean valid True for a valid UTF-8 string within limits.
 local function validString(value, maximum, required)
 	return type(value) == "string"
 		and #value <= maximum
@@ -81,6 +105,14 @@ local function validString(value, maximum, required)
 		and (not required or #value > 0)
 end
 
+--- Validates an id or file name used as a path component.
+---
+--- Allows only letters, digits, ".", "_" and "-", never "..".
+---
+---@param value any Candidate component.
+---@param maximum integer Maximum length in bytes.
+---@param allowDot boolean|nil Whether single dots are permitted.
+---@return boolean valid True when safe to use in a path.
 local function safeComponent(value, maximum, allowDot)
 	if
 		not validString(value, maximum, true)
@@ -94,6 +126,11 @@ local function safeComponent(value, maximum, allowDot)
 	return allowDot or not string.find(value, ".", 1, true)
 end
 
+--- Validates an http(s) URL that has a host and a path.
+---
+---@param value any URL candidate (at most 8192 bytes).
+---@param optional boolean|nil When true, the empty string is accepted.
+---@return boolean valid True when the URL is acceptable.
 local function validUrl(value, optional)
 	if optional and value == "" then
 		return true
@@ -102,6 +139,10 @@ local function validUrl(value, optional)
 		and string.match(value, "^https?://[^/%s]+/.*") ~= nil
 end
 
+--- Returns a djb2-style hash of a string, used to vary logo cache keys.
+---
+---@param value string Logo file name or URL.
+---@return string hash Decimal hash string.
 local function cacheSuffix(value)
 	local hash = 5381
 	for index = 1, #value do
@@ -110,6 +151,11 @@ local function cacheSuffix(value)
 	return tostring(hash)
 end
 
+--- Reads a whole file of at most 256 KiB.
+---
+---@param path string File to read.
+---@return string|nil body File contents, or nil on failure.
+---@return string|nil err Reason for failure (missing, empty, too large).
 local function readBounded(path)
 	local file, err = io.open(path, "rb")
 	if not file then
@@ -130,6 +176,17 @@ local function readBounded(path)
 	return body
 end
 
+--- Validates one raw stations.json entry and builds a station table.
+---
+--- Checks id, name, type ("station" or "opml"), streamUrl (a missing path
+--- becomes "/"), enabled, order, description, logo fields and codec, then
+--- normalises the result with Stations.normalize.
+---
+---@param raw any Decoded JSON station object.
+---@param logoRoot string|nil Directory holding logoFile; defaults to
+--- LOGO_ROOT.
+---@return table|nil station Station table, or nil when invalid.
+---@return string|nil err Validation error message.
 local function normalize(raw, logoRoot)
 	if type(raw) ~= "table" then
 		return nil, "station is not an object"
@@ -219,6 +276,11 @@ local function normalize(raw, logoRoot)
 	return station
 end
 
+--- Sort comparator ordering stations by order, then name, then id.
+---
+---@param left table First station.
+---@param right table Second station.
+---@return boolean less True when left sorts before right.
 local function compare(left, right)
 	if left.order ~= right.order then
 		return left.order < right.order
@@ -231,6 +293,12 @@ local function compare(left, right)
 	return left.id < right.id
 end
 
+--- Creates a user station catalog reader.
+---
+---@param options table|nil Optional path (fixed config file), readFile
+--- (fun(path, maxBytes): string|nil, string|nil), decoder (defaults to
+--- json.decode) and log.
+---@return table catalog UserStations instance with no stations loaded.
 function new(options)
 	options = options or {}
 	return setmetatable({
@@ -244,12 +312,24 @@ function new(options)
 	}, UserStations)
 end
 
+--- Logs a prefixed message at the given level when a logger is set.
+---
+---@param level string Logger method name such as "info" or "warn".
+---@param ... any Message parts.
 function UserStations:_log(level, ...)
 	if self.log and self.log[level] then
 		self.log[level](self.log, "StandaloneRadio UserStations: ", ...)
 	end
 end
 
+--- Reads the raw stations.json body.
+---
+--- Without an explicit path, selects the sbdata config file when
+--- /mnt/sbdata is the expected UBIFS volume in /proc/mounts and the internal
+--- storage file otherwise, updating self.path.
+---
+---@return string|nil body File contents, or nil on failure.
+---@return string|nil err Read error.
 function UserStations:_read()
 	if not self.explicitPath then
 		local mounted = false
@@ -278,6 +358,15 @@ function UserStations:_read()
 	return readBounded(self.path)
 end
 
+--- Reloads and validates the user station catalog.
+---
+--- Invalid or duplicate entries are skipped with a warning; disabled entries
+--- are validated but not listed. The loaded list is only replaced when the
+--- revision or file path changed. On errors the previous list is kept.
+---
+---@return table[] stations Enabled stations sorted by order and name.
+---@return string|nil err Error when the file could not be used.
+---@return boolean changed True when a new revision was adopted.
 function UserStations:reload()
 	local body, readErr = self:_read()
 	if not body then
@@ -359,6 +448,12 @@ function UserStations:reload()
 	return self.stations, nil, changed
 end
 
+--- Reloads the catalog and returns the enabled station with an id.
+---
+---@param id any Station id; converted to string.
+---@return table|nil station Station, or nil when unavailable.
+---@return string|nil err Load error (only if nothing was ever loaded) or
+--- "station is unavailable".
 function UserStations:resolve(id)
 	local _, err = self:reload()
 	if err and not self.revision then
@@ -371,6 +466,10 @@ function UserStations:resolve(id)
 	return station
 end
 
+--- Returns the catalog limits and file locations for status reporting.
+---
+---@return table limits Fields maxBytes, maxStations, path, internalPath and
+--- logoRoot.
 function limits()
 	return {
 		maxBytes = MAX_BYTES,

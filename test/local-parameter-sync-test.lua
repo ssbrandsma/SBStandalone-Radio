@@ -11,33 +11,47 @@ StreamPlayer = {}
 assert(loadstring(hooks))()
 local ticks, power, calls = 0, "on", 0
 Framework = {
+	--- Fake Framework:getTicks returning the controllable tick counter.
+	---@return number ticks Current value of ticks.
 	getTicks = function()
 		return ticks
 	end,
 }
 jiveMain = {
+	--- Fake jiveMain:getSoftPowerState returning the controllable power state.
+	---@return string power "on" or "off".
 	getSoftPowerState = function()
 		return power
 	end,
 }
+--- Module loader for a stub ServerMigration exposing the Base UUID.
+---@return table ServerMigration Stub with LOCAL_UUID = "base".
 package.preload["applets.StandaloneBase.ServerMigration"] = function()
 	return { LOCAL_UUID = "base" }
 end
 local base = {
 	id = "base",
+	--- Returns the local Base server address.
+	---@return string ip "127.0.0.1".
+	---@return integer port 9000.
 	getIpPort = function()
 		return "127.0.0.1", 9000
 	end,
 }
 local remote = {
 	id = "other",
+	--- Returns an external LMS address.
+	---@return string ip "192.168.1.10".
+	---@return integer port 9000.
 	getIpPort = function()
 		return "192.168.1.10", 9000
 	end,
 }
 local server = base
 local playback = {
+	--- No-op stand-in for Playback:_streamHttpHeaders, wrapped by the hooks.
 	_streamHttpHeaders = function() end,
+	--- No-op stand-in for Playback:_streamDisconnect, wrapped by the hooks.
 	_streamDisconnect = function() end,
 	slimproto = { send = function() end },
 }
@@ -46,15 +60,25 @@ local volume = 28
 local pending = {}
 local player = {
 	playback = playback,
+	--- Returns the server the fake player is connected to.
+	---@return table server base or remote.
 	getSlimServer = function()
 		return server
 	end,
+	--- Returns the controllable player volume.
+	---@return integer volume Current value of volume.
 	getVolume = function()
 		return volume
 	end,
+	--- Returns the playback sequence number.
+	---@return integer seq Current playback.sequenceNumber.
 	getCurrentSequenceNumber = function()
 		return playback.sequenceNumber
 	end,
+	--- Original refreshLocallyMaintainedParameters that the hook wraps.
+	---
+	--- Counts calls and queues a volume snapshot at the current sequence number
+	--- followed by a sequenced power update, which the test later delivers.
 	refreshLocallyMaintainedParameters = function()
 		calls = calls + 1
 		pending[#pending + 1] = playback.sequenceNumber -- volume snapshot precedes sequenced power update
@@ -63,11 +87,15 @@ local player = {
 	end,
 }
 Player = {
+	--- Fake Player.getLocalPlayer returning the fake player.
+	---@return table player Fake local player.
 	getLocalPlayer = function()
 		return player
 	end,
 }
 appletManager = {
+	--- Fake appletManager:loadApplet that finds no applet.
+	---@return nil applet Always nil.
 	loadApplet = function()
 		return nil
 	end,
@@ -75,6 +103,8 @@ appletManager = {
 local records = {}
 local owner = {
 	epoch = 1,
+	--- Ownership stub that always allows starting.
+	---@return boolean allowed Always true.
 	canStart = function()
 		return true
 	end,
@@ -82,6 +112,12 @@ local owner = {
 local stream = setmetatable({
 	ownership = owner,
 	ownershipHooks = {
+		--- Records a hooked field so the test can restore the original later.
+		---@param _ table Hook registry (unused).
+		---@param target table Object whose field was replaced.
+		---@param key string Field name.
+		---@param original function Original field value.
+		---@return boolean ok Always true.
 		record = function(_, target, key, original)
 			records[#records + 1] =
 				{ target = target, key = key, original = original }
@@ -162,13 +198,19 @@ local watchdog = assert(
 assert(loadstring(watchdog))()
 local installed = 0
 local idle = setmetatable({
+	--- Counts hook installations and checks the LocalPlayer playback is passed.
+	---@param _ table Player under test (unused).
+	---@param value table Playback object to hook.
 	_installHooks = function(_, value)
 		assert(value == playback)
 		installed = installed + 1
 	end,
+	--- Reports that no standby fence is active.
+	---@return boolean fenced Always false.
 	_standbyFence = function()
 		return false
 	end,
+	--- No-op watchdog reset.
 	_resetWatchdog = function() end,
 }, { __index = StreamPlayer })
 idle:_watchdogTick()

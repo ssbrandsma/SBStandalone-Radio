@@ -5,6 +5,12 @@ local f = assert(
 )
 local source = f:read("*a")
 f:close()
+--- Extracts the source text of one StreamPlayer method.
+---
+--- Slices from `function StreamPlayer:<name>(` to the next top-level
+--- StreamPlayer method (or end of file); asserts that the method exists.
+---@param name string Method whose source to extract.
+---@return string source Lua source of the method definition.
 local function method(name)
 	local first = assert(
 		source:find("function StreamPlayer:" .. name .. "(", 1, true),
@@ -16,23 +22,32 @@ end
 StreamPlayer = {}
 local current, status, resumes, pauses, forwarded, timers
 Player = {
+	--- Fake Player.getLocalPlayer returning the fixture's player.
+	---@return table|nil player Current value of `current`.
 	getLocalPlayer = function()
 		return current
 	end,
+	--- Fake Player.getCurrentPlayer returning the fixture's player.
+	---@return table|nil player Current value of `current`.
 	getCurrentPlayer = function()
 		return current
 	end,
 }
 decode = {
+	--- Fake decode.status returning the test-controlled decoder status.
+	---@return table status Current value of `status`.
 	status = function()
 		return status
 	end,
+	--- Fake decode.resumeAudio that counts recoveries in `resumes`.
 	resumeAudio = function()
 		resumes = resumes + 1
 	end,
+	--- Fake decode.pauseAudio that counts auto-pauses in `pauses`.
 	pauseAudio = function()
 		pauses = pauses + 1
 	end,
+	--- No-op fake decode.dequeuePacket used by stock Playback code.
 	dequeuePacket = function() end,
 }
 -- Optional cross-check against an unchanged official Playback.lua checkout.
@@ -57,6 +72,10 @@ if underrun_stock_path then
 		)
 	)()
 end
+--- Fake Jive Timer constructor that records each timer in `timers`.
+---@param _ number Interval in milliseconds (unused).
+---@param callback function Timer callback, kept so tests can fire it.
+---@return table timer Inert timer with no-op start/stop.
 Timer = function(_, callback)
 	local t =
 		{ callback = callback, start = function() end, stop = function() end }
@@ -65,6 +84,8 @@ Timer = function(_, callback)
 end
 local code =
 	"local StreamPlayer=StreamPlayer;local decode=decode;local Player=Player;local Timer=Timer;local DECODE_UNDERRUN=2;local reconnectDelays={2000,5000};local UrlTransport={isHttps=function() return false end};local localPlayback=function() return fixturePlayer().playback,fixturePlayer() end;"
+--- Returns the fixture's local player for the extracted localPlayback.
+---@return table|nil player Current value of `current`.
 fixturePlayer = function()
 	return current
 end
@@ -86,6 +107,14 @@ for _, name in ipairs({
 	code = code .. method(name) .. "\n"
 end
 assert(load(code))()
+--- Builds a playing StreamPlayer with hooks installed on a fake Playback.
+---
+--- Resets decoder status and counters, wires stock Playback functions in
+--- when `underrun_stock_path` was loaded, and creates a player that owns
+--- playback of a single station.
+---@param episode boolean|nil True to make the station a finite episode.
+---@return table player StreamPlayer instance under test.
+---@return table pb Fake Playback with recorded slimproto packets.
 local function fixture(episode)
 	status = {
 		audioState = 0,
@@ -101,9 +130,16 @@ local function fixture(episode)
 		decodeThreshold = 2048,
 		sentOutputUnderrunEvent = false,
 		stream = true,
+		--- No-op original stream header handler, wrapped by the hooks.
 		_streamHttpHeaders = function() end,
+		--- No-op original stream disconnect handler, wrapped by the hooks.
 		_streamDisconnect = function() end,
 		slimproto = {
+			--- Fake slimproto send that records forwarded packets in
+			--- `forwarded`.
+			---@param _ table Slimproto connection (unused).
+			---@param packet table Slimproto packet.
+			---@return boolean ok Always true.
 			send = function(_, packet)
 				forwarded[#forwarded + 1] = packet
 				return true
@@ -115,6 +151,7 @@ local function fixture(episode)
 		pb.sendStatus = stock.sendStatus
 		pb.tracksStarted = 1
 		pb.statusTimestamp = 0
+		--- No-op stub for stock Playback's _proxyAndStream.
 		pb._proxyAndStream = function() end
 		pb.jnt = { cpuActive = function() end, networkActive = function() end }
 	end
@@ -130,16 +167,23 @@ local function fixture(episode)
 		lastStation = station,
 		log = { warn = function() end, info = function() end },
 		callbacks = { onSelected = function() end },
+		--- Stub reporting that the player is never in standby.
+		---@return boolean standby Always false.
 		_isStandby = function()
 			return false
 		end,
+		--- Stub reporting that the standby fence never trips.
+		---@return boolean fenced Always false.
 		_standbyFence = function()
 			return false
 		end,
+		--- No-op stub for state notifications.
 		_notifyState = function() end,
+		--- Fake _stopPlayback that drops the fake Playback stream.
 		_stopPlayback = function()
 			pb.stream = nil
 		end,
+		--- No-op stub for redirect resolution.
 		_resolveStreamRedirect = function() end,
 	}, { __index = StreamPlayer })
 	p:_installHooks(pb)
@@ -148,6 +192,12 @@ end
 -- Stock Playback's status loop only emits STMo once per auto-pause. It clears
 -- sentOutputUnderrunEvent on its healthy polls, which can occur between Radio
 -- ticks. Its _reconnect may resend STMo with the marker already set.
+--- Simulates one output underrun as stock Playback reports it.
+---
+--- Sets audioState to underrun, then either runs the stock timer callback
+--- or models it: pause audio, send STAT/STMo and set the event marker.
+--- Asserts that healthy audio was observed first.
+---@param pb table Fake Playback.
 local function underrun(pb)
 	assert(
 		not pb.sentOutputUnderrunEvent,
@@ -162,6 +212,8 @@ local function underrun(pb)
 		pb.sentOutputUnderrunEvent = true
 	end
 end
+--- Simulates a healthy stock status poll that clears the STMo marker.
+---@param pb table Fake Playback.
 local function healthy(pb)
 	status.audioState = 0
 	if stock then
@@ -170,12 +222,20 @@ local function healthy(pb)
 		pb.sentOutputUnderrunEvent = false
 	end
 end
+--- Runs the player's audio recovery tick repeatedly.
+---@param p table StreamPlayer instance.
+---@param n integer|nil Number of ticks; defaults to 1.
 local function poll(p, n)
 	for _ = 1, n or 1 do
 		p:_audioRecoveryTick()
 	end
 end
 local cases = 0
+--- Runs one named case, counts it and prints PASS.
+---
+--- Errors propagate and abort the suite.
+---@param name string Case label.
+---@param run function Case body.
 local function check(name, run)
 	run()
 	cases = cases + 1
@@ -276,9 +336,13 @@ check("station change and new session discard old latch", function()
 	local replacement = {
 		decodeThreshold = 2048,
 		sentOutputUnderrunEvent = true,
+		--- No-op stream header handler of the replacement Playback.
 		_streamHttpHeaders = function() end,
+		--- No-op stream disconnect handler of the replacement Playback.
 		_streamDisconnect = function() end,
 		slimproto = {
+			--- Fake slimproto send of the replacement Playback.
+			---@return boolean ok Always true.
 			send = function()
 				return true
 			end,
@@ -374,6 +438,8 @@ check("intentional stop and lost ownership fence recovery", function()
 	p.intentionalStop = false
 	p.audioUnderrunRecovered = true
 	p.ownership = {
+		--- Fake ownership gate that has revoked playback ownership.
+		---@return boolean allowed Always false.
 		canStart = function()
 			return false
 		end,

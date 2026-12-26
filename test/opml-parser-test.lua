@@ -1,7 +1,15 @@
 local parser = require("applets.StandaloneRadio.OpmlParser")
+--- Parses OPML XML with the real OpmlParser.
+---@param xml string Document text.
+---@param limits table|nil Optional limits (nodes, bytes).
+---@return table|nil directory Parsed directory, or nil on failure.
+---@return string|nil err Error message on failure.
 local function parse(xml, limits)
 	return parser.parse(xml, limits)
 end
+--- Wraps outline XML in a minimal OPML document with head and body.
+---@param text string Body XML.
+---@return string xml Complete OPML document.
 local function doc(text)
 	return "<opml><head><title>Radio</title></head><body>"
 		.. text
@@ -50,6 +58,9 @@ assert(not parse("<opml><body>"))
 assert(not parse("<html><body/></html>"))
 assert(not parse('<!DOCTYPE opml [<!ENTITY x "secret">]><opml><body/></opml>'))
 -- UTF-16LE without BOM: Expat auto-detects it, so the DTD guard must not be blind to it.
+--- Converts ASCII text to UTF-16LE without a BOM.
+---@param text string ASCII text.
+---@return string encoded Text with a NUL byte after every character.
 local function utf16le(text)
 	return (text:gsub(".", function(c)
 		return c .. "\0"
@@ -62,14 +73,22 @@ local blocked, blockedErr = parse(dtd16)
 assert(not blocked and blockedErr:find("UTF-16", 1, true), tostring(blockedErr))
 assert(not parse(utf16le(doc('<outline text="A"/>'))))
 assert(not parse(doc('<outline text="A\0"/>')))
+--- Module loader for an inert RequestHttp stub.
+---@return function constructor No-op constructor.
 package.preload["jive.net.RequestHttp"] = function()
 	return function() end
 end
+--- Module loader for an inert SocketHttp stub.
+---@return function constructor No-op constructor.
 package.preload["jive.net.SocketHttp"] = function()
 	return function() end
 end
+--- Module loader for an empty Resolver stub.
+---@return table Resolver Stub module with new.
 package.preload["applets.StandaloneRadio.Resolver"] = function()
 	return {
+		--- Creates an empty resolver instance.
+		---@return table resolver Empty table.
 		new = function()
 			return {}
 		end,

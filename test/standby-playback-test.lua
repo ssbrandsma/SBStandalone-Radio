@@ -2,6 +2,14 @@
 local file = assert(io.open("applet/StandaloneRadio/StreamPlayer.lua"))
 local source = file:read("*a")
 file:close()
+--- Extracts the source text of one StreamPlayer method.
+---
+--- Slices StreamPlayer.lua from `function StreamPlayer:<name>(` up to the
+--- start of the following method; raises an assertion error when either
+--- marker is missing.
+---@param name string Method whose source to extract.
+---@param nextName string Method that directly follows it in the file.
+---@return string source Lua source of the method definition.
 local function method(name, nextName)
 	local first =
 		assert(source:find("function StreamPlayer:" .. name .. "(", 1, true))
@@ -16,10 +24,17 @@ local function method(name, nextName)
 end
 local calls = { resume = 0, stop = 0, power = 0, begin = 0, wake = 0 }
 local timers = {}
+--- Fake Jive Timer constructor that records each timer in `timers`.
+---@param _ number Interval in milliseconds (unused).
+---@param callback function Timer callback, kept so tests can fire it.
+---@return table timer Fake timer whose stop sets `stopped`.
 local Timer = function(_, callback)
 	local timer = {
 		callback = callback,
+		--- No-op fake Timer:start.
 		start = function() end,
+		--- Fake Timer:stop that marks the timer as stopped.
+		---@param self table Fake timer.
 		stop = function(self)
 			self.stopped = true
 		end,
@@ -29,7 +44,9 @@ local Timer = function(_, callback)
 end
 local playback = {
 	stream = {},
+	--- No-op original stream header handler, wrapped by the hooks.
 	_streamHttpHeaders = function() end,
+	--- No-op original stream disconnect handler, wrapped by the hooks.
 	_streamDisconnect = function() end,
 	slimproto = { send = function() end },
 	sentOutputUnderrunEvent = true,
@@ -37,6 +54,11 @@ local playback = {
 }
 local localPlayer = {
 	playback = playback,
+	--- Fake native LocalPlayer:setPower that records its arguments.
+	---@param _ table Local player (unused).
+	---@param on boolean|nil Requested power state.
+	---@param sequence integer|nil Power sequence number.
+	---@param serverRequest boolean|nil Whether the server requested it.
 	setPower = function(_, on, sequence, serverRequest)
 		calls.power = calls.power + 1
 		calls.on = on
@@ -45,19 +67,25 @@ local localPlayer = {
 	end,
 }
 local Player = {
+	--- Fake Player.getLocalPlayer returning the current fake local player.
+	---@return table player The `localPlayer` table.
 	getLocalPlayer = function()
 		return localPlayer
 	end,
 }
 local decode = {
+	--- Fake decode.status reporting an underrun with a full decode buffer.
+	---@return table status Decoder status table.
 	status = function()
 		return { audioState = 2, decodeFull = 10000, bytesReceived = 100 }
 	end,
+	--- Fake decode.resumeAudio that counts calls in `calls.resume`.
 	resumeAudio = function()
 		calls.resume = calls.resume + 1
 	end,
 }
 local Framework = {
+	--- Fake Framework.wakeup that counts calls in `calls.wake`.
 	wakeup = function()
 		calls.wake = calls.wake + 1
 	end,
@@ -95,20 +123,35 @@ local player = setmetatable({
 	desiredStation = station,
 	lastStation = station,
 	log = { info = function() end, warn = function() end },
+	--- No-op stub for resetting the stall watchdog.
 	_resetWatchdog = function() end,
+	--- Fake _resetAudioRecovery that clears the underrun-recovered flag.
+	---@param self table Player under test.
 	_resetAudioRecovery = function(self)
 		self.audioUnderrunRecovered = false
 	end,
+	--- Fake _stopPlayback that counts stops and drops the native stream.
 	_stopPlayback = function()
 		calls.stop = calls.stop + 1
 		playback.stream = nil
 	end,
+	--- Fake _notifyState that stores the latest state on the player.
+	---@param self table Player under test.
+	---@param _ table Station (unused).
+	---@param state string New playback state.
 	_notifyState = function(self, _, state)
 		self.state = state
 	end,
+	--- Fake _begin that counts stream starts in `calls.begin`.
 	_begin = function()
 		calls.begin = calls.begin + 1
 	end,
+	--- Fake StreamPlayer:start asserting the last station is resumed.
+	---
+	--- Counts starts in `calls.begin`.
+	---@param _ table Player (unused).
+	---@param value table Station to start; must be `station`.
+	---@return boolean ok Always true.
 	start = function(_, value)
 		assert(value == station)
 		calls.begin = calls.begin + 1
@@ -124,6 +167,7 @@ local retry = assert(player.reconnectTimer)
 local generation = player.generation
 player.pendingStation = station
 player.playlistResolver = {
+	--- Fake cancelPlaylist asserting the generation was already invalidated.
 	cancelPlaylist = function()
 		assert(
 			not player:_isCurrent(generation, station),
@@ -182,8 +226,19 @@ print(
 
 -- Opt-in ownership must release the power hook together with decoder hooks.
 -- A queued retired wrapper may still forward native power, but cannot stop Radio.
+--- Creates a fake OwnershipHooks registry.
+---
+--- record() remembers each wrapped field with its original and wrapper;
+--- restore() asserts every wrapper is still installed and puts the
+--- originals back.
+---@return table registry Registry with record and restore methods.
 local function registry()
 	local r = { records = {} }
+	--- Records a hooked field so it can be restored later.
+	---@param target table Table whose field was wrapped.
+	---@param key string Field name.
+	---@param original any Value before wrapping; target[key] is the wrapper.
+	---@return boolean ok Always true.
 	function r:record(target, key, original)
 		self.records[#self.records + 1] = {
 			target = target,
@@ -193,6 +248,8 @@ local function registry()
 		}
 		return true
 	end
+	--- Restores all recorded fields after asserting wrappers are intact.
+	---@return boolean ok Always true.
 	function r:restore()
 		for _, v in ipairs(self.records) do
 			assert(v.target[v.key] == v.wrapper)
@@ -204,14 +261,23 @@ local function registry()
 	end
 	return r
 end
+--- Module loader for the fake OwnershipHooks module.
+---@return table OwnershipHooks Module whose `new` is registry().
 package.preload["applets.StandaloneBase.OwnershipHooks"] = function()
 	return { new = registry }
 end
 playback = {
+	--- No-op original stream header handler, wrapped by the hooks.
 	_streamHttpHeaders = function() end,
+	--- No-op original stream disconnect handler, wrapped by the hooks.
 	_streamDisconnect = function() end,
 	slimproto = { send = function() end },
 }
+--- Fake native setPower that records its arguments in `calls`.
+---@param _ table Local player (unused).
+---@param on boolean|nil Requested power state.
+---@param sequence integer|nil Power sequence number.
+---@param serverRequest boolean|nil Whether the server requested it.
 local nativePower = function(_, on, sequence, serverRequest)
 	calls.power = calls.power + 1
 	calls.on = on
@@ -222,6 +288,9 @@ localPlayer = { playback = playback, setPower = nativePower }
 local gate = {
 	epoch = 1,
 	allowed = true,
+	--- Fake ownership gate check controlled by the test.
+	---@param self table Gate.
+	---@return boolean allowed Current value of `allowed`.
 	canStart = function(self)
 		return self.allowed
 	end,
@@ -273,8 +342,11 @@ print(
 )
 
 -- Granting decoder ownership retains selection without creating recovery intent.
+--- No-op stub so ownershipGranted does not start the watchdog.
 player._startWatchdog = function() end
+--- No-op stub so ownershipGranted does not start audio recovery.
 player._startAudioRecovery = function() end
+--- No-op stub so ownershipGranted does not start the power keepalive.
 player._startPowerKeepalive = function() end
 player.ownershipStation = station
 player.desiredStation = station

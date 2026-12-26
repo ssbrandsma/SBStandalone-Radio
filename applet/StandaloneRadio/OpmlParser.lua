@@ -130,6 +130,13 @@ local XML_ENTITIES =
 -- The search endpoint declares UTF-8 but emits Latin-1 bytes in headings
 -- such as RT\201. Preserve valid UTF-8 sequences; convert isolated legacy
 -- bytes in visible fields to numeric references for Expat's UTF-8 decoder.
+--- Replaces bytes that are not part of valid UTF-8 with numeric references.
+---
+--- Valid sequences are kept; each stray (e.g. Latin-1) byte becomes "&#N;"
+--- so Expat decodes it as the matching code point.
+---
+---@param value string Raw visible text from the document.
+---@return string text Text that is valid UTF-8 apart from references.
 local function prepareUtf8Text(value)
 	local parts, index = {}, 1
 	while index <= #value do
@@ -182,6 +189,10 @@ local function prepareUtf8Text(value)
 	return table.concat(parts)
 end
 
+--- Tells whether a code point is a legal XML 1.0 character.
+---
+---@param value number Code point.
+---@return boolean valid True for Char production values.
 local function validXmlCodepoint(value)
 	return value == 9
 		or value == 10
@@ -191,6 +202,14 @@ local function validXmlCodepoint(value)
 		or value >= 65536 and value <= 1114111
 end
 
+--- Returns the safe XML form of an entity name found between "&" and ";".
+---
+--- Predefined XML entities and valid numeric references are kept, known
+--- HTML entities become numeric references, and anything else is escaped as
+--- literal text ("&amp;name;").
+---
+---@param token string Entity name or "#N"/"#xH" reference body.
+---@return string replacement Replacement including "&" and ";".
 local function entityReplacement(token)
 	if XML_ENTITIES[token] then
 		return "&" .. token .. ";"
@@ -211,6 +230,13 @@ local function entityReplacement(token)
 	return "&amp;" .. token .. ";"
 end
 
+--- Makes the entity references in visible text acceptable to Expat.
+---
+--- First unwraps one level of XML-escaped references (&amp;name;), then
+--- rewrites every "&...;" via entityReplacement and escapes stray "&".
+---
+---@param value string Attribute value or element text.
+---@return string text Text safe to feed to Expat.
 local function prepareVisibleEntities(value)
 	-- A single substitution never revisits its output: &amp;amp;agrave;
 	-- remains &agrave; after Expat, while &amp;agrave; becomes UTF-8 à.
@@ -243,18 +269,37 @@ local function prepareVisibleEntities(value)
 	return table.concat(output)
 end
 
+--- Pre-processes user-visible fields of an OPML/RSS document for Expat.
+---
+--- Applies UTF-8 repair (for UTF-8 documents) and entity rewriting to the
+--- text, title, subtext, playing, current_track and description attributes
+--- and to *title element contents. Other markup is left untouched.
+---
+---@param xml string Raw document.
+---@return string xml Prepared document.
+---@return integer count Number of title elements rewritten (from gsub).
 local function prepareVisibleFields(xml)
 	local declaration = xml:match("^%s*<%?xml(.-)%?>") or ""
 	local encoding = declaration:match("encoding%s*=%s*['\"]([^'\"]+)['\"]")
 	local utf8 = not encoding
 		or string.lower(encoding) == "utf-8"
 		or string.lower(encoding) == "utf8"
+	--- Prepares one visible field value (UTF-8 repair then entities).
+	---
+	---@param value string Field text.
+	---@return string text Prepared text.
 	local function visible(value)
 		if utf8 then
 			value = prepareUtf8Text(value)
 		end
 		return prepareVisibleEntities(value)
 	end
+	--- gsub callback that prepares an attribute value when it is visible text.
+	---
+	---@param prefix string Leading whitespace, attribute name and "=".
+	---@param quote string Quote character used.
+	---@param value string Attribute value between the quotes.
+	---@return string attribute Reassembled attribute.
 	local function attributes(prefix, quote, value)
 		local name = prefix:match("([%w_:%-]+)%s*=%s*$") or ""
 		name = string.lower(name:match("([^:]+)$") or name)
@@ -281,10 +326,19 @@ local function prepareVisibleFields(xml)
 	)
 end
 
+--- Strips a namespace prefix from an element tag.
+---
+---@param tag string|nil Tag such as "opml" or "ns:title".
+---@return string|nil name Local name, or nil for an empty tag.
 local function localName(tag)
 	return (tag or ""):match("([^:]+)$")
 end
 
+--- Returns the element children of a LOM node, optionally by local name.
+---
+---@param node table LuaExpat LOM node.
+---@param tag string|nil Local name to match, or nil for all elements.
+---@return table[] children Matching child nodes in document order.
 local function childElements(node, tag)
 	local children = {}
 	for _, child in ipairs(node) do
@@ -297,6 +351,11 @@ local function childElements(node, tag)
 	return children
 end
 
+--- Returns the first child element of a LOM node with a local name.
+---
+---@param node table LuaExpat LOM node.
+---@param tag string Local name to match.
+---@return table|nil child First match, or nil when absent.
 local function firstChild(node, tag)
 	for _, child in ipairs(node) do
 		if type(child) == "table" and localName(child.tag) == tag then
@@ -305,6 +364,10 @@ local function firstChild(node, tag)
 	end
 end
 
+--- Concatenates the direct text children of a node and trims whitespace.
+---
+---@param node table|nil LuaExpat LOM node.
+---@return string text Trimmed text ("" for nil or no text).
 local function textContent(node)
 	local parts = {}
 	for _, child in ipairs(node or {}) do
@@ -315,6 +378,15 @@ local function textContent(node)
 	return table.concat(parts):match("^%s*(.-)%s*$")
 end
 
+--- Converts an OPML outline element into a directory entry table.
+---
+--- Lower-cases attribute names, maps xmlUrl/htmlUrl, derives the type
+--- (link, directory, audio, search, ...), copies known and up to 32 raw
+--- attributes with length limits, drops URLs that are too long, contain
+--- whitespace/NUL or use a non-http(s) scheme, and recurses into children.
+---
+---@param outline table LuaExpat LOM outline node.
+---@return table entry Entry with title, type, url, metadata and children.
 local function convertOutline(outline)
 	local attr = {}
 	for key, value in pairs(outline.attr or {}) do
@@ -409,6 +481,17 @@ local function convertOutline(outline)
 	return item
 end
 
+--- Parses an OPML document into a directory table.
+---
+--- Rejects empty, oversized, NUL-containing or DTD-bearing input and
+--- enforces node and depth limits before and after LuaExpat parsing. A
+--- head/status other than 200 is reported as an error.
+---
+---@param xml string Raw OPML document.
+---@param limits table|nil Optional bytes (default 262144), nodes (1024) and
+--- depth (32) limits.
+---@return table|nil directory Table with title and children entries.
+---@return string|nil err Error message when parsing fails.
 function parse(xml, limits)
 	if type(xml) ~= "string" or xml == "" then
 		return nil, "OPML is empty"
@@ -457,6 +540,11 @@ function parse(xml, limits)
 	end
 	-- The lexical pass above can undercount depth (">" inside quoted
 	-- attributes); enforce the limit on the real tree, bounded by the node limit.
+	--- Returns the maximum element depth below a LOM node.
+	---
+	---@param node table LuaExpat LOM node.
+	---@param level integer Depth of node.
+	---@return integer depth Deepest level found.
 	local function deepest(node, level)
 		local result = level
 		for _, child in ipairs(node) do

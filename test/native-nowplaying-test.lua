@@ -1,4 +1,7 @@
 if not module then
+	--- Lua 5.2+ shim for module(): registers a table in package.loaded and
+	--- installs it (falling back to _G) as the calling chunk's _ENV.
+	---@param name string Module name.
 	function module(name)
 		local target = package.loaded[name] or {}
 		package.loaded[name] = target
@@ -29,9 +32,18 @@ local nativeWindow = {}
 local nativeApplet = { window = nativeWindow }
 local serviceAvailable, playerAvailable, current = true, true, false
 local manager = {}
+--- Reports whether the stock goNowPlaying service is available.
+---@param name string Service name.
+---@return boolean available True for "goNowPlaying" while serviceAvailable.
 function manager:hasService(name)
 	return name == "goNowPlaying" and serviceAvailable
 end
+--- Fake appletManager:callService for getCurrentPlayer and goNowPlaying.
+---
+--- goNowPlaying increments calls; getCurrentPlayer returns a player table while
+--- playerAvailable is set.
+---@param name string Service name.
+---@return table|nil result Player for getCurrentPlayer, otherwise nil.
 function manager:callService(name)
 	if name == "getCurrentPlayer" then
 		return playerAvailable and {} or nil
@@ -41,16 +53,28 @@ function manager:callService(name)
 		return nil
 	end
 end
+--- Returns the stock NowPlaying applet instance.
+---@param name string Applet name.
+---@return table|nil applet nativeApplet for "NowPlaying", otherwise nil.
 function manager:getAppletInstance(name)
 	return name == "NowPlaying" and nativeApplet or nil
 end
 local framework = {}
+--- Reports whether the native Now Playing window is the current window.
+---@param window table Window to check.
+---@return boolean current True when current is set and window matches.
 function framework:isCurrentWindow(window)
 	return current and window == nativeWindow
 end
+--- Timer factory that records fake timers in timers.
+---@param delay number Timer delay in milliseconds.
+---@param callback function Timer callback, fired manually by the test.
+---@return table timer Fake timer.
 local function timerFactory(delay, callback)
 	local timer = { delay = delay, callback = callback, stopped = false }
+	--- No-op timer start.
 	function timer:start() end
+	--- Marks the fake timer as stopped.
 	function timer:stop()
 		self.stopped = true
 	end
@@ -62,6 +86,8 @@ local nav = navigation.new({
 	framework = framework,
 	timerFactory = timerFactory,
 	transition = "push-left",
+	--- Returns the current station generation.
+	---@return integer generation Current value of generation.
 	getGeneration = function()
 		return generation
 	end,
@@ -127,9 +153,15 @@ print("Native Now Playing navigation tests passed")
 
 local originalService = manager.callService
 local tracks = 0
+--- callService wrapper whose current player reports a playlist size.
+---@param self table appletManager.
+---@param name string Service name.
+---@return table|nil result Player stub, or the original service's result.
 manager.callService = function(self, name)
 	if name == "getCurrentPlayer" then
 		return {
+			--- Returns the published playlist length.
+			---@return integer tracks Current value of tracks.
 			getPlaylistSize = function()
 				return tracks
 			end,

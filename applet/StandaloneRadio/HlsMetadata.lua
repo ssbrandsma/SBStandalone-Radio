@@ -14,6 +14,14 @@ module(...)
 local Client = {}
 Client.__index = Client
 
+--- Creates an HLS metadata long-poll client for the local proxy.
+---
+---@param options table Fields: current (fun(generation): boolean, playback
+---  still current), position (fun(): number|nil, decoder position in ms),
+---  update (fun(event, generation), applies a due metadata event), log
+---  (optional logger) and waitSeconds (long-poll wait, clamped to 1-30,
+---  default 25).
+---@return table client New, idle Client.
 function new(options)
 	options = options or {}
 	local wait = tonumber(options.waitSeconds) or 25
@@ -27,6 +35,9 @@ function new(options)
 	)
 end
 
+--- Stops polling: cancels all timers, closes the socket and clears state.
+---
+--- Increments the serial so callbacks of earlier requests are ignored.
 function Client:stop()
 	self.serial = self.serial + 1
 	if self.timer then
@@ -53,6 +64,11 @@ function Client:stop()
 	self.lastPosition = nil
 end
 
+--- Tells whether a session is running and its playback is still current.
+---
+--- Stops the client when options.current reports a stale generation.
+---
+---@return boolean active True when polling should continue.
 function Client:_active()
 	if not self.session then
 		return false
@@ -64,6 +80,13 @@ function Client:_active()
 	return true
 end
 
+--- Starts polling metadata for an HLS proxy session.
+---
+--- Stops any previous session first, then issues the first request.
+---
+---@param session string 32-character lowercase hex proxy session id.
+---@param generation any Playback generation checked via options.current.
+---@return boolean started False when the session id is malformed.
 function Client:start(session, generation)
 	self:stop()
 	if
@@ -84,6 +107,11 @@ end
 
 -- Schedule network continuation on Jive's event path, never recurse through a
 -- synchronous response callback. A pre-long-poll Base gets a 5s idle fallback.
+--- Schedules the next tick on a one-shot Jive Timer.
+---
+--- Replaces any pending retry timer; does nothing when inactive.
+---
+---@param delay number Delay in milliseconds.
 function Client:_later(delay)
 	if not self:_active() then
 		return
@@ -101,11 +129,17 @@ function Client:_later(delay)
 	self.retry:start()
 end
 
+--- Schedules a retry with exponential backoff (2 s doubling, max 30 s).
 function Client:_failed()
 	self.failures = math.min((self.failures or 0) + 1, 5)
 	self:_later(math.min(30000, 1000 * 2 ^ self.failures))
 end
 
+--- Applies the pending event once the decoder reaches its position.
+---
+--- Polls the decoder position on a timer (50 ms to 5 s, 1 s when unknown).
+--- When due, calls options.update (errors are logged, not raised) and
+--- schedules the next poll. Stops the client if the position jumps back.
 function Client:_synchronize()
 	if not self:_active() or not self.pending then
 		return
@@ -158,6 +192,12 @@ function Client:_synchronize()
 	self.timer:start()
 end
 
+--- Advances the client: syncs a pending event or sends the next request.
+---
+--- Requests GET /hls-meta/<session>?after=<revision> from 127.0.0.1:8765
+--- (with &wait when the proxy advertised long-poll support), capped at
+--- 8 KiB. A 404 stops the client, other failures back off, and a valid
+--- newer event becomes pending until the decoder reaches it.
 function Client:tick()
 	if not self:_active() then
 		return
@@ -178,6 +218,7 @@ function Client:tick()
 	local request, socket
 	local chunks, bytes, done = {}, 0, false
 	local supportsWait = false
+	--- Ends the current request once: stops the timeout and closes the socket.
 	local function finish()
 		if done then
 			return
@@ -197,6 +238,9 @@ function Client:tick()
 			self.socket = nil
 		end
 	end
+	--- Finishes the request and stops on 404 or backs off otherwise.
+	---
+	---@param status integer|nil HTTP status of the failed response, if known.
 	local function failure(status)
 		finish()
 		if status == 404 then
@@ -273,6 +317,10 @@ function Client:tick()
 		{
 			stream = true,
 			headers = { Host = "127.0.0.1:8765", Connection = "close" },
+			--- Detects the proxy's long-poll support from the response headers.
+			---
+			---@param headers table|nil Response headers; sets supportsWait when
+			---  X-SB-Metadata-Wait is "1".
 			headersSink = function(headers)
 				for name, value in pairs(headers or {}) do
 					if

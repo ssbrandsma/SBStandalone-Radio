@@ -1,10 +1,13 @@
 local PresetStore = require("applets.StandaloneRadio.PresetStore")
 local settings = { presets = {}, lastPreset = 2 }
 local stores = 0
+--- Creates a PresetStore over the shared settings table.
+---@return table store New PresetStore instance.
 local function openStore()
 	return PresetStore.new({
 		settings = settings,
 		applet = {
+			--- Counts settings persistence requests from the store.
 			storeSettings = function()
 				stores = stores + 1
 			end,

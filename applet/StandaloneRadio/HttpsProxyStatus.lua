@@ -14,6 +14,11 @@ local PORT = 8765
 local HEALTH_PATH = "/health"
 local CHECK_TIMEOUT_MS = 10000
 
+--- Creates a checker for the local HTTPS proxy's health endpoint.
+---
+---@param options table Fields: log (logger, required) and onUnavailable
+---  (optional fun(err), called once the first time the proxy is unhealthy).
+---@return table status New HttpsProxyStatus instance, not yet checked.
 function new(options)
 	return setmetatable({
 		log = options.log,
@@ -21,6 +26,13 @@ function new(options)
 	}, HttpsProxyStatus)
 end
 
+--- Records the outcome of a health check and logs it.
+---
+--- Clears the in-flight flag, marks the check done and, the first time the
+--- proxy is found unavailable, calls onUnavailable (later failures are silent).
+---
+---@param available boolean|nil True only when the proxy reported healthy.
+---@param err any Error passed to onUnavailable when unavailable.
 function HttpsProxyStatus:_finish(available, err)
 	self.checking = false
 	self.checked = true
@@ -35,6 +47,13 @@ function HttpsProxyStatus:_finish(available, err)
 	end
 end
 
+--- Probes http://127.0.0.1:8765/health unless a check already ran.
+---
+--- Healthy means the body contains "status: OK". The result is delivered
+--- asynchronously through _finish; a synchronous fetch error finishes the
+--- check immediately as unavailable.
+---
+---@param force boolean|nil Re-check even when a previous check completed.
 function HttpsProxyStatus:check(force)
 	if self.checking or (self.checked and not force) then
 		return
@@ -73,6 +92,12 @@ function HttpsProxyStatus:check(force)
 	end
 end
 
+--- Forces a fresh health check after a transport failure on an https URL.
+---
+--- Non-https URLs are ignored. Marks the proxy unavailable until the new
+--- check completes.
+---
+---@param url string|nil URL whose transport failed.
 function HttpsProxyStatus:transportFailed(url)
 	if
 		type(url) ~= "string"

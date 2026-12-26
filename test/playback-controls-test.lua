@@ -6,6 +6,16 @@ EVENT_CONSUME, EVENT_UNUSED = "consume", "unused"
 EVENT_IR_PRESS = "ir_press"
 local actions, calls, listeners = {}, {}, {}
 Framework = {
+	--- Fake Framework:addActionListener that records the action callback.
+	---
+	--- Stores the callback by action name and appends it to the listener list
+	--- with its absolute priority so the test can replay firmware ordering.
+	---@param _ table Framework (unused).
+	---@param name string Action name such as "play" or "set_preset_1".
+	---@param owner table Listener owner (unused).
+	---@param callback function Action handler registered by the applet.
+	---@param priority number Listener priority; its absolute value is stored.
+	---@return string handle The action name, used as listener handle.
 	addActionListener = function(_, name, owner, callback, priority)
 		actions[name] = callback
 		listeners[#listeners + 1] = {
@@ -18,19 +28,38 @@ Framework = {
 	end,
 }
 local irPress
+--- Fake Framework:addListener that captures the applet's raw IR listener.
+---
+--- Asserts that the applet registers for EVENT_IR_PRESS with a negative
+--- (early) priority and keeps the callback for physicalPress tests.
+---@param _ table Framework (unused).
+---@param mask string Event mask; must be EVENT_IR_PRESS.
+---@param callback function IR press handler registered by the applet.
+---@param priority number Listener priority; must be negative.
+---@return string handle The event mask, used as listener handle.
 Framework.addListener = function(_, mask, callback, priority)
 	assert(mask == EVENT_IR_PRESS and priority < 0)
 	irPress = callback
 	return mask
 end
+--- Fake Framework:getAction that reads the action name from a fake event.
+---@param _ table Framework (unused).
+---@param event table Fake IR event carrying an `action` field.
+---@return string action The event's action name.
 Framework.getAction = function(_, event)
 	return event.action
 end
 jiveMain = {
 	state = "on",
+	--- Fake jiveMain:getSoftPowerState returning the test-controlled state.
+	---@param self table Fake jiveMain.
+	---@return string state "on" or "off".
 	getSoftPowerState = function(self)
 		return self.state
 	end,
+	--- Fake jiveMain:setSoftPowerState that stores the new soft power state.
+	---@param self table Fake jiveMain.
+	---@param state string New soft power state ("on" or "off").
 	setSoftPowerState = function(self, state)
 		self.state = state
 	end,
@@ -39,24 +68,39 @@ hasServerMigration = true
 ServerMigration = { LOCAL_UUID = "local" }
 local server = { id = "local" }
 local player = {
+	--- Fake Player:isLocal; the test player is always the local player.
+	---@return boolean isLocal Always true.
 	isLocal = function()
 		return true
 	end,
+	--- Fake Player:getSlimServer returning the shared fake server.
+	---
+	--- The test flips `server.id` between "local" and "remote" to simulate
+	--- ownership by the local Base or a remote server.
+	---@return table server Fake server table with an `id` field.
 	getSlimServer = function()
 		return server
 	end,
 }
 appletManager = {
+	--- Fake appletManager:callService that always returns the fake player.
+	---@return table player Fake local player.
 	callService = function()
 		return player
 	end,
 }
+--- No-op stub for the applet's info logger.
 _logInfo = function() end
 local registration =
 	assert(source:find("function enableStandaloneMode(self)", 1, true))
 assert(loadstring(source:sub(registration)))()
 local stream = { ownsPlayback = false }
 for _, name in ipairs({ "play", "pause", "stop" }) do
+	--- Fake stream player transport method that counts its invocations.
+	---
+	--- One closure is created for each of play, pause and stop; each bumps
+	--- `calls[name]`.
+	---@return boolean ok Always true.
 	stream[name] = function()
 		calls[name] = (calls[name] or 0) + 1
 		return true
@@ -64,9 +108,12 @@ for _, name in ipairs({ "play", "pause", "stop" }) do
 end
 local applet = {
 	streamPlayer = stream,
+	--- Stub that reports the applet components as already initialised.
+	---@return boolean ok Always true.
 	_ensureComponents = function()
 		return true
 	end,
+	--- No-op stub for cancelling a pending station start.
 	_cancelPendingPlay = function() end,
 }
 enableStandaloneMode(applet)
@@ -80,6 +127,11 @@ end
 stream.ownsPlayback = false
 assert(actions.stop() == EVENT_UNUSED and calls.stop == 1)
 applet.lastStation = { id = "last" }
+--- Fake _playStation that asserts the last station is resumed.
+---
+--- Counts restarts in `calls.restart`.
+---@param _ table Applet (unused).
+---@param station table Station requested by the applet.
 applet._playStation = function(_, station)
 	assert(station == applet.lastStation)
 	calls.restart = (calls.restart or 0) + 1
@@ -107,6 +159,10 @@ listeners[#listeners + 1] = {
 	name = "play",
 	priority = 100,
 	order = #listeners + 1,
+	--- Simulated ScreenSavers Play listener that wakes the player.
+	---
+	--- Mirrors firmware behaviour: switches soft power on and forwards Play.
+	---@return string result Always EVENT_UNUSED.
 	callback = function()
 		jiveMain:setSoftPowerState("on")
 		return EVENT_UNUSED
@@ -139,6 +195,13 @@ assert(
 applet.lastStation = nil
 -- The actual clock's ignoreAllInputExcept converts raw IR within its window
 -- and translates Play into Pause, bypassing global Play action listeners.
+--- Simulates a physical remote key press through the clock screensaver.
+---
+--- Offers the raw IR event to the applet first; if unconsumed, Play is
+--- translated into Pause after waking the player, as the real clock's
+--- ignoreAllInputExcept does.
+---@param action string IR action name, for example "play".
+---@return string result EVENT_CONSUME or EVENT_UNUSED.
 local function physicalPress(action)
 	if irPress({ action = action }) == EVENT_CONSUME then
 		return EVENT_CONSUME
@@ -205,6 +268,7 @@ local optionalImport =
 	assert(loadstring(import .. "\nreturn hasServerMigration, ServerMigration"))
 setfenv(optionalImport, {
 	pcall = pcall,
+	--- Fake require that fails as if the optional Base applet is missing.
 	require = function()
 		error("Base is not installed")
 	end,
@@ -215,10 +279,13 @@ assert(
 )
 -- Preset assignment belongs to the current owner; explicit saved selection may claim it.
 local assigned, selected = 0, 0
+--- Fake _assignPreset that counts preset assignments.
 applet._assignPreset = function()
 	assigned = assigned + 1
 end
 applet.presetStore = {
+	--- Fake PresetStore:getPreset for an empty preset slot.
+	---@return nil preset Always nil (unassigned preset).
 	getPreset = function()
 		return nil
 	end,
@@ -233,9 +300,16 @@ stream.ownsPlayback = true
 assert(actions.set_preset_1() == EVENT_CONSUME and assigned == 1)
 stream.ownsPlayback = false
 local preset = { id = "preset" }
+--- Fake PresetStore:getPreset that returns the test preset station.
+---@return table preset The shared `preset` station table.
 applet.presetStore.getPreset = function()
 	return preset
 end
+--- Fake _playStation asserting the preset plays after soft power is on.
+---
+--- Counts preset starts in `selected`.
+---@param _ table Applet (unused).
+---@param station table Station requested; must be the test preset.
 applet._playStation = function(_, station)
 	assert(station == preset)
 	assert(

@@ -2,29 +2,63 @@
 local URL = require("socket.url")
 local requests, responses = {}, {}
 local mode, closed, held = "normal", 0, nil
+--- Module loader for a fake jive.net.RequestHttp.
+---
+--- Requests keep their sink and options, parse their URI with LuaSocket
+--- the way Jive does and always report HTTP 200.
+---@return fun(sink: function, method: string, path: string, options: table):
+---   table constructor Fake RequestHttp constructor.
 package.preload["jive.net.RequestHttp"] = function()
 	return function(sink, method, path, options)
 		return {
 			sink = sink,
 			options = options,
+			--- Fake RequestHttp:getURI parsing the request path with Jive's
+			--- defaults.
+			---
+			--- For a full URL this yields its parts; the defaults mimic
+			--- RequestHttp's
+			--- host-less URI that the client must not report as the effective
+			--- URL.
+			---@return table uri LuaSocket URL table.
 			getURI = function()
 				return URL.parse(
 					path,
 					{ host = "", port = 80, path = "/", scheme = "http" }
 				)
 			end,
+			--- Fake RequestHttp:t_getResponseStatus reporting success.
+			---@return integer status Always 200.
+			---@return string line Always "HTTP/1.1 200 OK".
 			t_getResponseStatus = function()
 				return 200, "HTTP/1.1 200 OK"
 			end,
 		}
 	end
 end
+--- Module loader for a fake jive.net.SocketHttp driven by `mode`.
+---@return fun(): table constructor Fake SocketHttp constructor.
 package.preload["jive.net.SocketHttp"] = function()
 	return function()
 		return {
+			--- Fake SocketHttp:close that counts closes in `closed`.
 			close = function()
 				closed = closed + 1
 			end,
+			--- Fake SocketHttp:fetch whose response depends on the global
+			--- `mode`.
+			---
+			--- Always sends a Content-Type header ("audio/mpeg" in audio mode).
+			--- Modes:
+			--- "audio" stops after headers, "hold" stores the request in
+			--- `held`,
+			--- "large-header" announces 65537 bytes, "large-body" sends 65537
+			--- bytes,
+			--- and "normal" sends a split playlist line. Non-held modes then
+			--- signal
+			--- EOF followed by a late duplicate error to test single delivery.
+			---@param _ table Socket (unused).
+			---@param request table Fake RequestHttp with sink and options.
 			fetch = function(_, request)
 				request.options.headersSink({
 					["Content-Type"] = mode == "audio" and "audio/mpeg"
@@ -51,10 +85,18 @@ package.preload["jive.net.SocketHttp"] = function()
 		}
 	end
 end
+--- Module loader for a fake Resolver that maps every host to 203.0.113.1.
+---@return table Resolver Module with a `new` constructor.
 package.preload["applets.StandaloneRadio.Resolver"] = function()
 	return {
+		--- Creates a fake resolver instance.
+		---@return table resolver Resolver answering 203.0.113.1.
 		new = function()
 			return {
+				--- Fake Resolver:resolve that immediately reports 203.0.113.1.
+				---@param _ table Resolver (unused).
+				---@param host string Host name (ignored).
+				---@param callback fun(address: string) Called synchronously.
 				resolve = function(_, host, callback)
 					callback("203.0.113.1")
 				end,
@@ -62,17 +104,26 @@ package.preload["applets.StandaloneRadio.Resolver"] = function()
 		end,
 	}
 end
+--- Module loader for an empty OpmlParser stub (not used by these tests).
+---@return table parser Empty table.
 package.preload["applets.StandaloneRadio.OpmlParser"] = function()
 	return {}
 end
+--- Module loader that loads the real Stations module from the applet.
+---@return table Stations The real Stations module.
 package.preload["applets.StandaloneRadio.Stations"] = function()
 	assert(loadfile("applet/StandaloneRadio/Stations.lua"))(
 		"applets.StandaloneRadio.Stations"
 	)
 	return package.loaded["applets.StandaloneRadio.Stations"]
 end
+--- Module loader for a plain-HTTP fake UrlTransport.
+---@return table UrlTransport Module with forRequest and redact.
 package.preload["applets.StandaloneRadio.UrlTransport"] = function()
 	return {
+		--- Fake UrlTransport.forRequest mapping a URL to plain HTTP on port 80.
+		---@param url string http:// URL.
+		---@return table target Host, Host header, port 80 and request path.
 		forRequest = function(url)
 			local parsed = URL.parse(url)
 			return {
@@ -82,6 +133,9 @@ package.preload["applets.StandaloneRadio.UrlTransport"] = function()
 				path = url:match("^http://[^/]+(.*)$"),
 			}
 		end,
+		--- Fake UrlTransport.redact that returns the URL unchanged.
+		---@param url string URL to redact.
+		---@return string url The same URL.
 		redact = function(url)
 			return url
 		end,
@@ -160,6 +214,11 @@ assert(calls == 1)
 mode = "normal"
 
 local base = "https://example.com/list/sub/menu.m3u?token=one"
+--- Resolves a playlist body relative to the fixed `base` playlist URL.
+---@param body string Playlist response body (M3U, PLS or HLS).
+---@return string|nil url Resolved stream URL, or `base` for HLS.
+---@return string|nil err Error message when nothing playable was found.
+---@return string|nil code Error/route code such as "hls".
 local function resolve(body)
 	return module.resolvePlaylistResponse(base, body)
 end
@@ -204,6 +263,17 @@ end
 for _, path in ipairs({ "a.m3u8evil", "a.mp3?x=.m3u", "a.pls2", "a.aac" }) do
 	assert(not module.isPlaylistUrl("http://example.com/" .. path))
 end
+--- Fake OpmlClient:_fetch serving nested playlists from `responses`.
+---
+--- Records each URL in `requests` and replies synchronously as
+--- audio/x-mpegurl; raises an error for unexpected URLs.
+---@param _ table Client (unused).
+---@param url string URL to fetch.
+---@param accept string Accept header (ignored).
+---@param limit integer Body size limit (ignored).
+---@param redirects integer Redirects followed so far (ignored).
+---@param callback fun(body: string, err: nil, mime: string, url: string)
+---   Receives the canned body.
 client._fetch = function(_, url, accept, limit, redirects, callback)
 	requests[#requests + 1] = url
 	local body = assert(responses[url], "unexpected fetch: " .. url)
@@ -244,6 +314,17 @@ assert(client:toStation({
 	title = "BBC (AAC (HLS))",
 }).codec == "aac")
 requests = {}
+--- Fake OpmlClient:_fetch that always returns another nested playlist.
+---
+--- Each reply points to next<N>.m3u, so resolution must hit the nesting
+--- limit; every URL is recorded in `requests`.
+---@param _ table Client (unused).
+---@param url string URL to fetch.
+---@param accept string Accept header (ignored).
+---@param limit integer Body size limit (ignored).
+---@param redirects integer Redirects followed so far (ignored).
+---@param callback fun(body: string, err: nil, mime: string, url: string)
+---   Receives the generated playlist.
 client._fetch = function(_, url, accept, limit, redirects, callback)
 	requests[#requests + 1] = url
 	callback(
@@ -267,28 +348,48 @@ local method =
 	assert(source:match("(function _playStation%b().-)function _assignPreset"))
 OpmlClient = module
 UrlTransport = {
+	--- Fake UrlTransport.redact that returns the URL unchanged.
+	---@param url string URL to redact.
+	---@return string url The same URL.
 	redact = function(url)
 		return url
 	end,
 }
 log = { warn = function() end }
+--- No-op stub for the applet's info logger.
 _logInfo = function() end
 assert(loadstring(method))()
 local pending, playing, popups = {}, {}, {}
 local applet = {
 	radioFeeds = {
+		--- Fake OpmlClient:resolveStation that queues the callback in
+		--- `pending`.
+		---@param _ table Client (unused).
+		---@param selected table Station being resolved.
+		---@param callback function Completion callback invoked later by the
+		---   test.
 		resolveStation = function(_, selected, callback)
 			pending[#pending + 1] = callback
 		end,
 	},
 	streamPlayer = {
+		--- Fake StreamPlayer:start that records the started URL in `playing`.
+		---@param _ table Stream player (unused).
+		---@param selected table Station being started.
 		start = function(_, selected)
 			playing[#playing + 1] = selected.url
 		end,
 	},
+	--- Fake Applet:string that returns the localisation token unchanged.
+	---@param _ table Applet (unused).
+	---@param token string Localisation token.
+	---@return string text The token itself.
 	string = function(_, token)
 		return token
 	end,
+	--- Fake _showPopup that records popup texts in `popups`.
+	---@param _ table Applet (unused).
+	---@param text string Popup message (token).
 	_showPopup = function(_, text)
 		popups[#popups + 1] = text
 	end,

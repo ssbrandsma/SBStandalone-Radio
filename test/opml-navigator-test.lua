@@ -1,12 +1,20 @@
 local Navigator = dofile("applet/StandaloneRadio/OpmlNavigator.lua")
 local pending, windows, played, searchSubmit = {}, {}
 local client = {
+	--- Returns the provider root URL.
+	---@return string url Always "root".
 	rootUrl = function()
 		return "root"
 	end,
+	--- Returns the provider search URL template.
+	---@return string url Template containing {QUERY}.
 	searchUrl = function()
 		return "search?term={QUERY}"
 	end,
+	--- Maps an OPML entry to a RadioFeeds station when it has a URL.
+	---@param _ table Client (unused).
+	---@param entry table OPML entry.
+	---@return table|nil station Station table, or nil for entries without url.
 	toStation = function(_, entry)
 		if entry.url then
 			return {
@@ -17,6 +25,11 @@ local client = {
 			}
 		end
 	end,
+	--- Queues a directory fetch in pending for the test to answer.
+	---@param _ table Client (unused).
+	---@param url string Directory URL.
+	---@param callback function Result callback, invoked by the test.
+	---@return function cancel Marks the queued request as cancelled.
 	fetchDirectory = function(_, url, callback)
 		local request = { url = url, callback = callback }
 		pending[#pending + 1] = request
@@ -26,33 +39,59 @@ local client = {
 	end,
 }
 local ui = {
+	--- Identity localization stub.
+	---@param key string String token.
+	---@return string key The token unchanged.
 	text = function(key)
 		return key
 	end,
+	--- No-op error display (replaced later by a counting version).
 	error = function() end,
+	--- Creates a fake window and menu, recording the window in windows.
+	---@param title string Window title.
+	---@return table window Fake window holding the menu.
+	---@return table menu Fake menu that stores its items.
 	window = function(title)
 		local menu = {
+			--- Stores the menu items for the test to inspect and activate.
+			---@param self table Fake menu.
+			---@param items table[] Menu items.
 			setItems = function(self, items)
 				self.items = items
 			end,
+			--- No-op relayout.
 			reLayout = function() end,
 		}
 		local window = { title = title, menu = menu }
 		windows[#windows + 1] = window
 		return window, menu
 	end,
+	--- Stores the window lifecycle callbacks on the window for the test.
+	---@param window table Fake window.
+	---@param inactive function Called when the window becomes inactive.
+	---@param pop function Called when the window is popped.
+	---@param active function Called when the window becomes active again.
 	listen = function(window, inactive, pop, active)
 		window.inactive = inactive
 		window.pop = pop
 		window.active = active
 	end,
+	--- No-op window show.
 	show = function() end,
+	--- Records the station that would be played.
+	---@param station table Station to play.
 	play = function(station)
 		played = station
 	end,
+	--- Fake search keyboard that stores the submit callback.
+	---@param _ any Search entry (unused).
+	---@param submit function Called with the query URL.
 	search = function(_, submit)
 		searchSubmit = submit
 	end,
+	--- Builds station menu items, or a single "empty" item when none.
+	---@param stations table[] Stations to list.
+	---@return table[] items Menu items with station names.
 	stations = function(stations)
 		local result = {}
 		for _, station in ipairs(stations) do
@@ -147,6 +186,7 @@ print(
 
 nav:close()
 local errors = 0
+--- Counts errors reported by the navigator.
 ui.error = function()
 	errors = errors + 1
 end
@@ -154,6 +194,8 @@ local clock = 0
 nav = Navigator.new({
 	client = client,
 	ui = ui,
+	--- Returns the controllable clock value for cache TTL checks.
+	---@return number now Current value of clock.
 	clock = function()
 		return clock
 	end,

@@ -2,6 +2,11 @@
 local M = {}
 local Navigator = {}
 Navigator.__index = Navigator
+--- Creates an OPML navigator bound to a directory client and UI adapter.
+---
+---@param options table Fields client (OpmlClient), ui (adapter callbacks),
+--- optional clock (defaults to os.time) and cacheTtl (seconds).
+---@return table navigator Navigator instance.
 function M.new(options)
 	return setmetatable({
 		client = options.client,
@@ -12,6 +17,10 @@ function M.new(options)
 		cacheTtl = options.cacheTtl,
 	}, Navigator)
 end
+--- Cancels the in-flight directory request, if any.
+---
+--- Bumps the serial so late callbacks are ignored and calls the pending
+--- cancel function returned by the client.
 function Navigator:cancel()
 	self.serial = self.serial + 1
 	if self.pending then
@@ -19,6 +28,9 @@ function Navigator:cancel()
 	end
 	self.pending = nil
 end
+--- Cancels pending work and tears down every open navigation context.
+---
+--- Marks contexts inactive, empties their menus and forgets them.
 function Navigator:close()
 	self:cancel()
 	for context in pairs(self.contexts) do
@@ -30,6 +42,15 @@ function Navigator:close()
 	end
 	self.contexts = {}
 end
+--- Converts OPML entries into Jive menu item tables.
+---
+--- Audio entries play (and offer a context menu when ui.actions exists),
+--- search entries open the keyboard, inline children or link/directory URLs
+--- open a submenu; others become inert items. Icons are requested for the
+--- first 24 entries only. An empty list yields a single "empty" item.
+---
+---@param entries table[]|nil Parsed OPML outline entries.
+---@return table[] items Menu items with text, weight and callbacks.
 function Navigator:items(entries)
 	local items = {}
 	for index, entry in ipairs(entries or {}) do
@@ -50,6 +71,9 @@ function Navigator:items(entries)
 			item.icon = self.ui.icon(selected)
 		end
 		if selected.type == "audio" and self.ui.actions then
+			--- Context-menu action: shows station actions for the entry.
+			---
+			--- Reports a conversion error through ui.error instead.
 			item.cmCallback = function()
 				local station, err = self.client:toStation(selected)
 				if station then
@@ -60,10 +84,14 @@ function Navigator:items(entries)
 			end
 		end
 		if selected.type == "search" and selected.url then
+			--- Opens the search keyboard for this search entry.
 			item.callback = function()
 				self:search(selected)
 			end
 		elseif selected.type == "audio" and selected.url then
+			--- Converts the audio entry and starts playback via ui.play.
+			---
+			--- Reports a conversion error through ui.error instead.
 			item.callback = function()
 				local station, err = self.client:toStation(selected)
 				if station then
@@ -76,6 +104,7 @@ function Navigator:items(entries)
 			selected.children
 			or (selected.type == "directory" and not selected.url)
 		then
+			--- Opens a submenu showing the entry's inline children.
 			item.callback = function()
 				self:open(nil, selected.title, selected.children or {})
 			end
@@ -87,6 +116,7 @@ function Navigator:items(entries)
 				or selected.type == ""
 			)
 		then
+			--- Opens a submenu that fetches the entry's linked directory URL.
 			item.callback = function()
 				self:open(selected.url, selected.title)
 			end
@@ -100,6 +130,13 @@ function Navigator:items(entries)
 	end
 	return items
 end
+--- Opens the search keyboard and navigates to the results URL.
+---
+--- Cancels pending requests first; the submit and cancel callbacks are
+--- ignored when another navigation happened in the meantime.
+---
+---@param entry table|nil Search entry with title and url template; defaults
+--- to the client's search URL.
 function Navigator:search(entry)
 	entry = entry
 		or { title = self.ui.text("search"), url = self.client:searchUrl() }
@@ -116,6 +153,18 @@ function Navigator:search(entry)
 		end
 	end)
 end
+--- Opens a directory window for a remote URL or inline children.
+---
+--- Refuses when 12 contexts are open or the URL is already an ancestor
+--- (reports ui.error). Remote directories load asynchronously, can be
+--- reloaded on resume after cacheTtl, and only the two newest remote menus
+--- keep their items. Search results are flattened into station items.
+---
+---@param url string|nil Directory URL to fetch, or nil for inline entries.
+---@param title string|nil Window title.
+---@param inline table[]|nil Entries to show without fetching.
+---@param search boolean|nil True when url is a search results directory.
+---@return table|nil window Jive window shown, or nil when refused.
 function Navigator:open(url, title, inline, search)
 	local depth = 0
 	for _ in pairs(self.contexts) do
@@ -144,6 +193,7 @@ function Navigator:open(url, title, inline, search)
 		url = url,
 	}
 	self.contexts[context] = true
+	--- Marks the context inactive, cancelling its load if it is current.
 	local function deactivate()
 		if context.active then
 			context.active = false
@@ -168,12 +218,17 @@ function Navigator:open(url, title, inline, search)
 		end
 	end)
 	local root = self.client:searchUrl() and url == self.client:rootUrl()
+	--- Prepends a Search item to the root directory's menu items.
+	---
+	---@param items table[] Menu items; modified in place.
+	---@return table[] items The same list.
 	local function decorate(items)
 		if root then
 			table.insert(items, 1, {
 				text = self.ui.text("search"),
 				sound = "SELECT",
 				weight = -1,
+				--- Opens the search keyboard from the root Search item.
 				callback = function()
 					self:search()
 				end,
@@ -181,6 +236,11 @@ function Navigator:open(url, title, inline, search)
 		end
 		return items
 	end
+	--- Fetches the context's directory and fills its menu.
+	---
+	--- Shows a loading item, stores the client's cancel function as pending,
+	--- and on completion shows the entries, search stations, a podcast-empty
+	--- notice, or a retry item with ui.error on failure or redirect loops.
 	local function load()
 		self:cancel()
 		context.active = true
@@ -238,6 +298,9 @@ function Navigator:open(url, title, inline, search)
 				end
 				if search then
 					local stations = {}
+					--- Recursively adds stations for audio entries to the list.
+					---
+					---@param children table[] OPML entries to scan.
 					local function collect(children)
 						for _, entry in ipairs(children) do
 							if entry.type == "audio" then
@@ -296,6 +359,10 @@ function Navigator:open(url, title, inline, search)
 			self.pending = cancel
 		end
 	end
+	--- Reactivates the context when its window becomes visible again.
+	---
+	--- Reloads remote directories that were evicted, still loading, or older
+	--- than cacheTtl; otherwise just makes the context current.
 	context.resume = function()
 		if
 			not context.active

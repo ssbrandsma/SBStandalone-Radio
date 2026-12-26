@@ -1,4 +1,7 @@
 -- Exercise real transport/probe functions without the native decoder or Jive UI.
+--- Reads a whole text file, failing the test if it cannot be opened.
+---@param path string File path relative to the repository root.
+---@return string text File contents.
 local function read(path)
 	local f = assert(io.open(path))
 	local text = f:read("*a")
@@ -25,6 +28,16 @@ local probe = assert(
 )
 StreamPlayer = {}
 local statuses, seen, wire, resolution = {}, {}, {}, nil
+--- Global RequestHttp double used by the extracted probe code.
+---
+--- Pops the next canned status from statuses (asserting one exists), records
+--- the path in seen, and models legacy Jive dropping the query from HEAD
+--- request strings.
+---@param sink function Response sink.
+---@param method string HTTP method.
+---@param path string Request path.
+---@param options table Request options (headersSink).
+---@return table request Fake request carrying the canned status.
 RequestHttp = function(sink, method, path, options)
 	local status = table.remove(statuses, 1)
 	assert(status, "unexpected probe")
@@ -33,9 +46,15 @@ RequestHttp = function(sink, method, path, options)
 	return {
 		options = options,
 		sink = sink,
+		--- Builds the request line as legacy Jive sends it (no query or
+		--- params).
+		---@return string line Method followed by the truncated path.
 		t_getRequestString = function()
 			return method .. " " .. path:match("^[^?;#]*")
 		end,
+		--- Returns the canned status code for this request.
+		---@return integer|nil code Canned HTTP status code.
+		---@return string line Fixed status line "test".
 		t_getResponseStatus = function()
 			return status.code, "test"
 		end,
@@ -43,8 +62,14 @@ RequestHttp = function(sink, method, path, options)
 	}
 end
 local probeSockets, closeTimers = {}, {}
+--- Global SocketHttp double that records sockets in probeSockets.
+---@return table socket Fake socket with fetch and close.
 SocketHttp = function()
 	local socket = {
+		--- Records the request line in wire, then fails with the canned error
+		--- or delivers the canned Content-Type to headersSink.
+		---@param _ table Fake socket (unused).
+		---@param request table Fake request from RequestHttp.
 		fetch = function(_, request)
 			wire[#wire + 1] = request:t_getRequestString()
 			if request.status.err then
@@ -55,6 +80,8 @@ SocketHttp = function()
 				})
 			end
 		end,
+		--- Marks the fake socket as closed.
+		---@param self table Fake socket.
 		close = function(self)
 			self.closed = true
 		end,
@@ -62,19 +89,33 @@ SocketHttp = function()
 	probeSockets[#probeSockets + 1] = socket
 	return socket
 end
+--- Global Timer double that records timers in closeTimers.
+---@param delay number Timer delay in milliseconds.
+---@param callback function Timer callback, fired manually by the test.
+---@return table timer Fake timer with no-op start and stop.
 Timer = function(delay, callback)
 	local timer = {
 		delay = delay,
 		callback = callback,
+		--- No-op timer start.
 		start = function() end,
+		--- No-op timer stop.
 		stop = function() end,
 	}
 	closeTimers[#closeTimers + 1] = timer
 	return timer
 end
 OpmlClient = {
+	--- Creates a stub OPML client for playlist re-resolution.
+	---@return table client Object with resolveStation.
 	new = function()
 		return {
+			--- Asserts a forced resolution and calls back with the canned
+			--- resolution.
+			---@param _ table Client instance (unused).
+			---@param station table Station being resolved (unused).
+			---@param callback fun(station: table|nil) Receives resolution.
+			---@param force boolean Must be true.
 			resolveStation = function(_, station, callback, force)
 				assert(force)
 				callback(resolution)
@@ -89,6 +130,10 @@ local player = setmetatable({
 	generation = 1,
 	log = { info = function() end, warn = function() end },
 	resolver = {
+		--- Resolves every host to 127.0.0.1.
+		---@param _ table Resolver instance (unused).
+		---@param host string Host name (unused).
+		---@param cb fun(address: string) Receives "127.0.0.1".
 		resolve = function(_, host, cb)
 			cb("127.0.0.1")
 		end,

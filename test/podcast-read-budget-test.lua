@@ -1,13 +1,23 @@
 local input, burstMax, reads, active, held = "", 0, 0, nil, false
 local timers = {}
+--- Module loader for a fake jive.ui.Timer.
+---
+--- The returned constructor records each timer in `timers` so the test can
+--- inspect delays and whether a timer is still running.
+---@return fun(delay: number, callback: function): table constructor Fake Timer
+---   constructor.
 package.preload["jive.ui.Timer"] = function()
 	return function(delay, callback)
 		local t = {
 			delay = delay,
 			callback = callback,
+			--- Marks the fake timer as running.
+			---@param self table Fake timer.
 			start = function(self)
 				self.running = true
 			end,
+			--- Marks the fake timer as stopped.
+			---@param self table Fake timer.
 			stop = function(self)
 				self.running = false
 			end,
@@ -16,27 +26,54 @@ package.preload["jive.ui.Timer"] = function()
 		return t
 	end
 end
+--- Module loader for a fake jive.net.RequestHttp.
+---
+--- The constructor returns a request that keeps its sink and options and
+--- always reports HTTP status 200.
+---@return fun(sink: function, method: string, path: string, options: table):
+---   table constructor Fake RequestHttp constructor.
 package.preload["jive.net.RequestHttp"] = function()
 	return function(sink, method, path, options)
 		return {
 			sink = sink,
 			options = options,
+			--- Fake RequestHttp:t_getResponseStatus reporting a successful
+			--- response.
+			---@return integer status Always 200.
+			---@return string reason Always "test".
 			t_getResponseStatus = function()
 				return 200, "test"
 			end,
 		}
 	end
 end
+--- Module loader for a fake jive.net.SocketHttp.
+---
+--- Each socket streams the test `input` in 2048-byte chunks through the
+--- request sink and records read bursts to verify bounded read callbacks.
+---@return fun(): table constructor Fake SocketHttp constructor.
 package.preload["jive.net.SocketHttp"] = function()
 	return function()
 		local socket = {
+			--- Marks the fake socket as closed, ending any read pumping.
+			---@param self table Fake socket.
 			close = function(self)
 				self.closed = true
 			end,
+			--- Fake SocketHttp:t_addRead that stores the read pump callback.
+			---@param self table Fake socket.
+			---@param pump function Read callback the client registers.
 			t_addRead = function(self, pump)
 				self.pump = pump
 			end,
 		}
+		--- Fake SocketHttp:fetch that serves `input` through the request sink.
+		---
+		--- Sends octet-stream headers, installs a pump delivering one 2048-byte
+		--- chunk per call (nil at end of input) and, unless `held` is set,
+		--- drives
+		--- the pump synchronously while asserting at most 16 reads per burst.
+		---@param request table Fake RequestHttp with sink and options.
 		function socket:fetch(request)
 			active = self
 			self.request = request
@@ -67,10 +104,19 @@ package.preload["jive.net.SocketHttp"] = function()
 		return socket
 	end
 end
+--- Module loader for a fake Resolver that resolves every host locally.
+---@return table Resolver Fake Resolver module with a `new` constructor.
 package.preload["applets.StandaloneRadio.Resolver"] = function()
 	return {
+		--- Creates a fake resolver instance.
+		---@return table resolver Resolver whose resolve answers 127.0.0.1.
 		new = function()
 			return {
+				--- Fake Resolver:resolve that immediately reports 127.0.0.1.
+				---@param _ table Resolver (unused).
+				---@param host string Host name to resolve (ignored).
+				---@param cb fun(address: string) Called synchronously with
+				---   "127.0.0.1".
 				resolve = function(_, host, cb)
 					cb("127.0.0.1")
 				end,
@@ -86,6 +132,8 @@ local episode = "<item><title>Episode</title><description>"
 	.. '</description><enclosure type="audio/mpeg" url="https://example.org/a.mp3"/></item>'
 input = "<rss><channel>" .. string.rep(episode, 150) .. "</channel></rss>"
 local clock = os.clock
+--- Frozen os.clock so CPU-time budgets never expire during the test.
+---@return number seconds Always 0.
 os.clock = function()
 	return 0
 end

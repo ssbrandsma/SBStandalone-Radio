@@ -262,18 +262,35 @@ for _, country in ipairs(countries) do
 	byCode[country.code] = country
 end
 
+--- Returns the offline country catalog, sorted by display name.
+---
+--- The shared table is returned directly; callers must not modify it.
+---
+---@return table[] countries Entries with ISO 3166-1 alpha-2 code and name.
 function all()
 	return countries
 end
 
+--- Looks up a country by its ISO 3166-1 alpha-2 code (case-insensitive).
+---
+---@param code any Country code; non-strings yield nil.
+---@return table|nil country Entry with code and name, or nil when unknown.
 function get(code)
 	return type(code) == "string" and byCode[string.upper(code)] or nil
 end
 
+--- Tells whether a code is a known ISO 3166-1 alpha-2 country code.
+---
+---@param code any Country code to test.
+---@return boolean valid True when the code is in the catalog.
 function validCode(code)
 	return get(code) ~= nil
 end
 
+--- Returns the English display name for a country code.
+---
+---@param code any Country code.
+---@return string name Catalog name, or the code itself ("" for nil).
 function displayName(code)
 	local country = get(code)
 	return country and country.name or tostring(code or "")

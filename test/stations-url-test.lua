@@ -79,14 +79,22 @@ assert(
 	spaced.url == "http://example.org/my%20stream.mp3?q=a%20b"
 		and spaced.path == "/my%20stream.mp3?q=a%20b"
 )
+--- Module loader for an inert jive.net.RequestHttp stub.
+---@return function constructor No-op constructor.
 package.preload["jive.net.RequestHttp"] = function()
 	return function() end
 end
+--- Module loader for an inert jive.net.SocketHttp stub.
+---@return function constructor No-op constructor.
 package.preload["jive.net.SocketHttp"] = function()
 	return function() end
 end
+--- Module loader for an inert Resolver stub.
+---@return table Resolver Module whose `new` returns an empty resolver.
 package.preload["applets.StandaloneRadio.Resolver"] = function()
 	return {
+		--- Creates an empty fake resolver (never used by these tests).
+		---@return table resolver Empty table.
 		new = function()
 			return {}
 		end,
@@ -104,8 +112,13 @@ assert(
 		and candidates[1].url == "http://198.51.100.7:8000/"
 		and candidates[2].url == "http://198.51.100.8:8000/?x=1"
 )
+--- Module loader for a json stub whose decode always fails.
+---
+--- UserStations must use the injected decoder instead.
+---@return table json Module with a failing decode.
 package.preload.json = function()
 	return {
+		--- Fake json.decode that raises an error if it is ever called.
 		decode = function()
 			error("decoder not supplied")
 		end,
@@ -127,9 +140,13 @@ local root = {
 }
 local user = UserStations.new({
 	path = "/tmp/sr-test/stations.json",
+	--- Injected file reader returning a placeholder document.
+	---@return string text Always "{}".
 	readFile = function()
 		return "{}"
 	end,
+	--- Injected decoder returning the test's current `root` document.
+	---@return table document Current value of `root`.
 	decoder = function()
 		return root
 	end,

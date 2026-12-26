@@ -1,41 +1,63 @@
 -- Deterministic Jive event-loop fixtures; no network or decoder required.
 local requests, updates, timers = {}, {}, {}
 local reply
+--- Module loader for a stub json whose decode returns the canned reply.
+---@return table json Stub with decode.
 package.preload.json = function()
 	return {
+		--- Fake json.decode that ignores its input and returns reply.
+		---@return table|nil event The event set by respond (or directly by the
+		---   test).
 		decode = function()
 			return reply
 		end,
 	}
 end
+--- Module loader for a fake jive.net.RequestHttp that always reports 200.
+---@return function constructor Builds a fake request from
+---   (sink, method, path, options).
 package.preload["jive.net.RequestHttp"] = function()
 	return function(sink, method, path, options)
 		return {
 			sink = sink,
 			path = path,
 			options = options,
+			--- Reports a successful response status.
+			---@return integer status Always 200.
 			t_getResponseStatus = function()
 				return 200
 			end,
 		}
 	end
 end
+--- Module loader for a fake jive.net.SocketHttp that only records requests.
+---@return function constructor Builds a fake socket.
 package.preload["jive.net.SocketHttp"] = function()
 	return function()
 		return {
+			--- Queues the request in requests; the test answers it later via
+			--- respond.
+			---@param _ table Fake socket (unused).
+			---@param request table Fake request.
 			fetch = function(_, request)
 				requests[#requests + 1] = request
 			end,
+			--- No-op socket close.
 			close = function() end,
 		}
 	end
 end
+--- Module loader for a fake jive.ui.Timer that records timers in timers.
+---@return function constructor Builds a fake Timer from (delay, callback).
 package.preload["jive.ui.Timer"] = function()
 	return function(delay, callback)
 		local timer = {
 			callback = callback,
 			delay = delay,
+			--- No-op timer start; tests invoke timer.callback directly.
 			start = function() end,
+			--- Marks the fake timer as stopped.
+			---@param self table Fake timer.
 			stop = function(self)
 				self.stopped = true
 			end,
@@ -47,13 +69,20 @@ end
 assert(loadfile("applet/StandaloneRadio/HlsMetadata.lua"))("HlsTest")
 local generation, elapsed, clockReads = 1, 0, 0
 local client = package.loaded.HlsTest.new({
+	--- Reports whether a playback generation is still the current one.
+	---@param g integer Generation to check.
+	---@return boolean current True when g equals generation.
 	current = function(g)
 		return g == generation
 	end,
+	--- Returns the simulated decoder position and counts clock reads.
+	---@return number|nil elapsed Decoder position in milliseconds, or nil.
 	position = function()
 		clockReads = clockReads + 1
 		return elapsed
 	end,
+	--- Records each metadata event published by the client.
+	---@param event table Metadata event.
 	update = function(event)
 		updates[#updates + 1] = event
 	end,
@@ -61,6 +90,12 @@ local client = package.loaded.HlsTest.new({
 local id = string.rep("a", 32)
 assert(not client:start("invalid", 1))
 assert(client:start(id, 1) and #requests == 1)
+--- Completes a pending metadata request with the given event.
+---
+--- Advertises long-poll support via X-SB-Metadata-Wait, sets reply so the json
+--- stub decodes to event, then delivers a body and EOF to the sink.
+---@param request table Fake request captured by the socket.
+---@param event table Event the response decodes to.
 local function respond(request, event)
 	request.options.headersSink({ ["X-SB-Metadata-Wait"] = "1" })
 	reply = event
@@ -119,6 +154,8 @@ client:tick()
 assert(#requests == count and not client.session)
 client:start(id, 2)
 current = requests[#requests]
+--- Makes this request report HTTP 404.
+---@return integer status Always 404.
 current.t_getResponseStatus = function()
 	return 404
 end
@@ -217,16 +254,22 @@ print(
 -- A throwing update consumer does not stop polling.
 local warned = 0
 local failing = package.loaded.HlsTest.new({
+	--- Treats every generation as current.
+	---@return boolean current Always true.
 	current = function()
 		return true
 	end,
+	--- Returns a fixed decoder position.
+	---@return number elapsed Always 5000 ms.
 	position = function()
 		return 5000
 	end,
+	--- Update consumer that always raises, to test error isolation.
 	update = function()
 		error("consumer failed")
 	end,
 	log = {
+		--- Counts warnings logged by the client.
 		warn = function()
 			warned = warned + 1
 		end,

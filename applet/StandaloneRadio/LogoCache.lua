@@ -23,10 +23,20 @@ local NEGATIVE_TTL = 3600
 local MAX_LISTENERS = 16
 local FETCH_TIMEOUT_MS = 30000
 
+--- Strips leading and trailing whitespace from a value's string form.
+---
+---@param value any Value to trim; nil becomes "".
+---@return string trimmed Trimmed text.
+---@return integer count Number of gsub substitutions (from gsub).
 local function trim(value)
 	return tostring(value or ""):gsub("^%s*(.-)%s*$", "%1")
 end
 
+--- Validates a station UUID for use as a cache file name.
+---
+---@param value any Candidate identifier.
+---@return string|nil uuid Trimmed value when it only contains letters,
+---  digits and hyphens, otherwise nil.
 local function sanitize(value)
 	value = trim(value)
 	if string.match(value, "^[%w%-]+$") then
@@ -35,10 +45,19 @@ local function sanitize(value)
 	return nil
 end
 
+--- Quotes a value as a single-quoted POSIX shell word.
+---
+---@param value any Value to quote (converted with tostring).
+---@return string quoted Shell-safe quoted string.
 local function shellQuote(value)
 	return "'" .. tostring(value):gsub("'", "'\\''") .. "'"
 end
 
+--- Creates every missing directory along an absolute path (mkdir -p).
+---
+--- mkdir errors are ignored.
+---
+---@param path string Absolute directory path.
 local function ensureDir(path)
 	local current = ""
 	for part in string.gmatch(path, "[^/]+") do
@@ -49,10 +68,20 @@ local function ensureDir(path)
 	end
 end
 
+--- Tells whether a string looks like an http(s) URL with a plain host.
+---
+---@param url string URL to test.
+---@return boolean http True when the URL matches http(s)://host[:port].
 local function isHttpUrl(url)
 	return string.match(url, "^https?://[%w%.%-]+[:%d]*/?.*") ~= nil
 end
 
+--- Reads the first bytes of a file.
+---
+---@param path string File to read.
+---@param count integer Maximum number of bytes.
+---@return string|nil data Bytes read, or nil when the file cannot be opened
+---  (or is empty).
 local function firstBytes(path, count)
 	local file = io.open(path, "rb")
 	if not file then
@@ -63,6 +92,11 @@ local function firstBytes(path, count)
 	return data
 end
 
+--- Detects whether a file is a PNG or JPEG from its magic bytes.
+---
+---@param path string Image file to inspect.
+---@return string|nil ext "png" or "jpg", or nil for other or unreadable
+---  files.
 local function detectFormat(path)
 	local data = firstBytes(path, 12)
 	if not data then
@@ -77,10 +111,22 @@ local function detectFormat(path)
 	return nil
 end
 
+--- Builds the cache file path for a station UUID and extension.
+---
+---@param uuid string Sanitised station UUID.
+---@param ext string File extension ("png", "jpg", "url", "url.tmp").
+---@return string path Absolute path inside the logo cache directory.
 local function cachedPath(uuid, ext)
 	return CACHE_DIR .. "/" .. uuid .. "." .. ext
 end
 
+--- Creates a station logo cache and ensures its directory exists.
+---
+---@param options table Fields: applet (StandaloneRadio applet, used for
+---  baseNowPlaying and streamPlayer), log, clock (optional, default
+---  os.time), logoSearchClient (optional OpmlClient for name lookups) and
+---  httpsProxyStatus (optional HttpsProxyStatus).
+---@return table cache New LogoCache instance.
 function new(options)
 	ensureDir(CACHE_DIR)
 	return setmetatable({
@@ -96,6 +142,10 @@ function new(options)
 	}, LogoCache)
 end
 
+--- Finds an already cached logo for a station, preferring PNG over JPEG.
+---
+---@param uuid string Sanitised station UUID.
+---@return string|nil path Cached image path, or nil when none exists.
 function LogoCache:_knownPath(uuid)
 	local png = cachedPath(uuid, "png")
 	if lfs.attributes(png, "mode") == "file" then
@@ -108,6 +158,9 @@ function LogoCache:_knownPath(uuid)
 	return nil
 end
 
+--- Deletes the oldest cached logos beyond 100 files, with their .url files.
+---
+--- Runs asynchronously through a shell Process; output is discarded.
 function LogoCache:_prune()
 	local command = "ls -1t "
 		.. shellQuote(CACHE_DIR)
@@ -119,6 +172,18 @@ function LogoCache:_prune()
 	Process(jnt, command):read(function() end)
 end
 
+--- Validates a downloaded temp file and moves it into the cache.
+---
+--- Rejects empty, oversized (over 512 KiB), truncated or non-PNG/JPEG
+--- files. On success replaces any older PNG/JPEG for the UUID, sets
+--- station.logoPath (and station.favicon from remoteLogo when unset),
+--- prunes the cache and calls callback with the path; otherwise removes
+--- the temp file and calls callback(nil).
+---
+---@param station table Station owning the logo (uses stationuuid and id).
+---@param tempPath string Temporary file holding the downloaded image.
+---@param callback fun(path: string|nil) Completion callback.
+---@param expected integer|nil Expected size in bytes, if known.
 function LogoCache:_finishDownload(station, tempPath, callback, expected)
 	local uuid = sanitize(station.stationuuid)
 	local size = tonumber(lfs.attributes(tempPath, "size")) or 0
@@ -164,11 +229,29 @@ function LogoCache:_finishDownload(station, tempPath, callback, expected)
 	callback(path)
 end
 
+--- Downloads a logo URL into the temp file and caches it.
+---
+--- Uses UrlTransport.fetch (512 KiB, 30 s). An SVG response (by MIME type
+--- or a leading "<") is retried once through the Standalone Base renderer.
+--- Proxy transport errors are reported to httpsProxyStatus. Clears
+--- self.active[uuid] when the request completes or cannot start.
+---
+---@param station table Station owning the logo.
+---@param uuid string Sanitised station UUID.
+---@param url string Logo URL to fetch.
+---@param tempPath string Temporary file to write the body to.
+---@param callback fun(path: string|nil) Called once with the cached path
+---  or nil on failure.
+---@param svgRetry boolean|nil True on the rendered-SVG retry.
 function LogoCache:_download(station, uuid, url, tempPath, callback, svgRetry)
 	local trace = UrlTransport.beginTrace
 		and UrlTransport.beginTrace("logo:" .. tostring(station.id), url)
 	if trace then
 		local original = callback
+		--- Records the cache outcome in the trace before calling the caller.
+		---
+		---@param path string|nil Cached path, or nil on failure.
+		---@return any result Whatever the original callback returns.
 		callback = function(path)
 			trace:result(path and "decoded and cached" or "logo unavailable")
 			return original(path)
@@ -259,6 +342,13 @@ function LogoCache:_download(station, uuid, url, tempPath, callback, svgRetry)
 	end)
 end
 
+--- Copies a user station's local logo file into the cache.
+---
+--- Rejects missing, empty or oversized files with callback(nil).
+---
+---@param station table User station with localLogoPath.
+---@param tempPath string Temporary file to copy into before validation.
+---@param callback fun(path: string|nil) Completion callback.
 function LogoCache:_cacheLocal(station, tempPath, callback)
 	local file = io.open(station.localLogoPath, "rb")
 	if not file then
@@ -290,6 +380,13 @@ function LogoCache:_cacheLocal(station, tempPath, callback)
 	self:_finishDownload(station, tempPath, callback, #body)
 end
 
+--- Validates a candidate logo URL.
+---
+--- Rejects non-http(s) URLs, URLs over 4096 bytes or with whitespace or
+--- control characters, .ico icons and TuneIn's s0q.png placeholder.
+---
+---@param url any Candidate URL.
+---@return string|nil url The URL when usable, otherwise nil.
 local function imageUrl(url)
 	if
 		type(url) ~= "string"
@@ -313,8 +410,20 @@ local function imageUrl(url)
 	return url
 end
 
+--- Picks the logo of the single station in an OPML result whose name
+--- matches exactly (case-insensitive).
+---
+--- Walks at most 1000 entries, ignoring episodes and non-station items.
+---
+---@param directory table|nil OPML directory with nested children.
+---@param name string Station name to match.
+---@return string|nil image Usable image URL of the unique match.
+---@return string|nil reason Why no image was chosen.
 local function exactLogo(directory, name)
 	local matches, candidate, visited = 0, nil, 0
+	--- Recursively counts exact station matches and keeps the last image.
+	---
+	---@param entries table|nil OPML entries to scan.
 	local function collect(entries)
 		for _, entry in ipairs(entries or {}) do
 			visited = visited + 1
@@ -353,6 +462,12 @@ local function exactLogo(directory, name)
 	return candidate
 end
 
+--- Records a failed logo lookup so it is not retried for an hour.
+---
+--- Drops expired entries and, when 100 entries are live, evicts the
+--- oldest to make room.
+---
+---@param uuid string Sanitised station UUID.
 function LogoCache:_rememberFailure(uuid)
 	local now, count, oldest, oldestTime = self.clock(), 0
 	for key, timestamp in pairs(self.negative) do
@@ -371,6 +486,14 @@ function LogoCache:_rememberFailure(uuid)
 	self.negative[uuid] = now
 end
 
+--- Searches TuneIn by station name for a logo when none was supplied.
+---
+--- Lazily creates a TuneIn OpmlClient when none was injected. Episodes,
+--- blank names and names over 256 bytes are skipped.
+---
+---@param station table Station to look up (uses name and stationuuid).
+---@param callback fun(image: string|nil) Called with the matched image URL
+---  or nil when lookup is unavailable, fails or is ambiguous.
 function LogoCache:_lookupLogo(station, callback)
 	local name = trim(station.name)
 	if name == "" or #name > 256 or station.episode then
@@ -441,6 +564,10 @@ end
 
 -- Keep the discovered URL with the image: native Now Playing publishes HTTP
 -- artwork URLs, not private Lua cache paths. This also survives a Jive restart.
+--- Reads the source URL stored next to a cached logo.
+---
+---@param uuid string Sanitised station UUID.
+---@return string|nil url Remembered image URL when present and valid.
 function LogoCache:_cachedUrl(uuid)
 	local file = io.open(cachedPath(uuid, "url"), "rb")
 	if not file then
@@ -451,6 +578,12 @@ function LogoCache:_cachedUrl(uuid)
 	return imageUrl(url)
 end
 
+--- Atomically stores a logo's source URL in the cache (<uuid>.url).
+---
+--- Invalid URLs are ignored; write failures are logged.
+---
+---@param uuid string Sanitised station UUID.
+---@param url string|nil Source URL of the cached image.
 function LogoCache:_rememberUrl(uuid, url)
 	if not imageUrl(url) then
 		return
@@ -468,6 +601,14 @@ function LogoCache:_rememberUrl(uuid, url)
 	end
 end
 
+--- Delivers a logo result to one waiting caller.
+---
+--- On success sets station.logoPath and, when a URL is known, publishes it
+--- via baseNowPlaying:updateStationArtwork (errors are logged).
+---
+---@param waiting table Listener record with station, callback, generation.
+---@param path string|nil Cached logo path, or nil on failure.
+---@param url string|nil Public image URL for Now Playing.
 function LogoCache:_notifyLogo(waiting, path, url)
 	if path then
 		waiting.station.logoPath = path
@@ -491,6 +632,16 @@ function LogoCache:_notifyLogo(waiting, path, url)
 	waiting.callback(path)
 end
 
+--- Makes sure a station's logo is cached, downloading it if needed.
+---
+--- Order: cache hit, user local logo, supplied favicon/remoteLogo, then a
+--- TuneIn name search. Concurrent requests for one UUID share a download
+--- (up to 16 listeners); failures are cached for an hour. Only stations
+--- from known sources with a valid stationuuid are handled.
+---
+---@param station table|nil Station to fetch the logo for.
+---@param callback fun(path: string|nil)|nil Called once with the cached
+---  path, or nil when no logo is available.
 function LogoCache:ensure(station, callback)
 	callback = callback or function() end
 	if
@@ -547,6 +698,12 @@ function LogoCache:ensure(station, callback)
 	pending = { waiting }
 	self.pending[uuid], self.active[uuid] = pending, true
 	local finished, resolvedUrl = false, nil
+	--- Completes the request once and notifies every waiting listener.
+	---
+	--- Remembers the source URL on success or records a negative-cache entry
+	--- on failure.
+	---
+	---@param path string|nil Cached logo path, or nil on failure.
 	local function finish(path)
 		if finished then
 			return
@@ -572,6 +729,8 @@ function LogoCache:ensure(station, callback)
 	end
 	local tempPath = CACHE_DIR .. "/" .. uuid .. ".tmp"
 	os.remove(tempPath)
+	--- Tries the TuneIn name search and downloads its image, or finishes
+	--- with nil.
 	local function fallback()
 		local ok, err = pcall(function()
 			self:_lookupLogo(station, function(image)
@@ -594,6 +753,8 @@ function LogoCache:ensure(station, callback)
 			finish(nil)
 		end
 	end
+	--- Downloads the station's own favicon/remoteLogo, falling back to the
+	--- name search when it is missing, invalid or fails.
 	local function suppliedLogo()
 		local favicon = trim(station.favicon or station.remoteLogo)
 		if not imageUrl(favicon) then

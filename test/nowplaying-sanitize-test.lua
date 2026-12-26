@@ -2,26 +2,40 @@
 -- The client must publish valid bounded text and must not resend a rejected
 -- snapshot forever.
 local root = "./applet/StandaloneRadio/"
+--- Module loader that runs the real StreamMetadata.lua as a module file.
+---@return table StreamMetadata Module registered in package.loaded.
 package.preload["applets.StandaloneRadio.StreamMetadata"] = function()
 	assert(loadfile(root .. "StreamMetadata.lua"))(
 		"applets.StandaloneRadio.StreamMetadata"
 	)
 	return package.loaded["applets.StandaloneRadio.StreamMetadata"]
 end
+--- Module loader that runs the real UrlTransport.lua.
+---@return table UrlTransport Module returned by the file.
 package.preload["applets.StandaloneRadio.UrlTransport"] = function()
 	return assert(loadfile(root .. "UrlTransport.lua"))()
 end
+--- Module loader for a stub json that passes tables through.
+---@return table json Stub with encode and decode.
 package.preload.json = function()
 	return {
+		--- Identity json.encode: requests keep their payload as a Lua table.
+		---@param value any Value to encode.
+		---@return any value The value unchanged.
 		encode = function(value)
 			return value
 		end,
+		--- Fake json.decode that accepts only tables.
+		---@param value any Response body.
+		---@return table|nil value The table, or nil for anything else.
 		decode = function(value)
 			return type(value) == "table" and value or nil
 		end,
 	}
 end
 package.loaded["applets.StandaloneRadio.StandaloneBaseNowPlaying"] = nil
+--- Module loader that runs the real StandaloneBaseNowPlaying.lua.
+---@return table StandaloneBaseNowPlaying Module registered in package.loaded.
 package.preload["applets.StandaloneRadio.StandaloneBaseNowPlaying"] = function()
 	assert(loadfile(root .. "StandaloneBaseNowPlaying.lua"))(
 		"applets.StandaloneRadio.StandaloneBaseNowPlaying"
@@ -30,6 +44,9 @@ package.preload["applets.StandaloneRadio.StandaloneBaseNowPlaying"] = function()
 end
 local api = require("applets.StandaloneRadio.StandaloneBaseNowPlaying")
 
+--- Asserts two values are equal, reporting both on failure.
+---@param actual any Observed value.
+---@param expected any Expected value.
 local function equal(actual, expected)
 	assert(
 		actual == expected,
@@ -38,6 +55,10 @@ local function equal(actual, expected)
 end
 -- Same byte-structure rule as sbbase valid_utf8(), plus the JSON tokenizer's
 -- rejection of raw control characters.
+--- Checks a string the way Base does: well-formed UTF-8 lead/continuation byte
+--- structure and no raw control characters.
+---@param value any Value to check.
+---@return boolean accepted True when Base would accept the string.
 local function acceptedByBase(value)
 	if type(value) ~= "string" or value:find("[%z\1-\31]") then
 		return false
@@ -64,6 +85,8 @@ local function acceptedByBase(value)
 	end
 	return true
 end
+--- Recursively asserts every string in a payload is accepted by Base.
+---@param value any Payload table or scalar.
 local function walk(value)
 	if type(value) == "table" then
 		for _, v in pairs(value) do
@@ -76,15 +99,26 @@ end
 
 local pending, requests, timers = {}, {}, {}
 local client = api.new({
+	--- Fake HTTP transport that records the request and queues its callback.
+	---@param method string HTTP method (unused).
+	---@param path string API path.
+	---@param payload table|nil Request body.
+	---@param callback function Completion callback, answered by respond.
 	request = function(method, path, payload, callback)
 		requests[#requests + 1] = { path = path, payload = payload }
 		pending[#pending + 1] = callback
 	end,
+	--- Timer factory that records fake timers in timers.
+	---@param delay number Timer delay in milliseconds.
+	---@param callback function Timer callback.
+	---@return table timer Fake timer.
 	timerFactory = function(delay, callback)
 		local timer = { delay = delay, callback = callback }
+		--- Marks the fake timer as running.
 		function timer:start()
 			self.running = true
 		end
+		--- Marks the fake timer as stopped.
 		function timer:stop()
 			self.running = false
 		end
@@ -92,9 +126,14 @@ local client = api.new({
 		return timer
 	end,
 })
+--- Answers the oldest pending request.
+---@param status integer HTTP status code.
+---@param value table Response body passed as is.
 local function respond(status, value)
 	table.remove(pending, 1)(status, value, nil)
 end
+--- Counts running retry timers (excluding heartbeat and 15 s timers).
+---@return integer count Number of armed retry timers.
 local function retries()
 	local count = 0
 	for _, t in ipairs(timers) do

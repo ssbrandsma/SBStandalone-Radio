@@ -19,6 +19,14 @@ assert((loadstring or load)(hooks .. stop))()
 local sent, stops, handed, metadataStops, cancel = {}, 0, 0, 0, 0
 local proto = {
 	serverip = "127.0.0.1",
+	--- Fake slimproto send that records every packet that gets through.
+	---
+	--- The real hooks wrap this function; anything they suppress never
+	--- reaches `sent`.
+	---@param _ table Slimproto connection (unused).
+	---@param packet table Slimproto packet with an opcode.
+	---@param force boolean|nil Force flag passed by the caller.
+	---@return string result Always "sent".
 	send = function(_, packet, force)
 		sent[#sent + 1] = { packet = packet, force = force }
 		return "sent"
@@ -26,56 +34,82 @@ local proto = {
 }
 local playback = {
 	slimproto = proto,
+	--- No-op original stream header handler, wrapped by the hooks.
 	_streamHttpHeaders = function() end,
+	--- No-op original stream disconnect handler, wrapped by the hooks.
 	_streamDisconnect = function() end,
 }
 local gain, commands = 0, 0
+--- Fake original audg handler that applies the left channel gain.
+---@param _ table Playback (unused).
+---@param data table audg packet; `gainL` is stored in `gain`.
 playback._audg = function(_, data)
 	gain = data.gainL
 end
 for _, name in ipairs({ "_strm", "_cont", "_aude" }) do
+	--- Fake original strm/cont/aude handler that counts LMS commands.
 	playback[name] = function()
 		commands = commands + 1
 	end
 end
 local selected = {
 	playback = playback,
+	--- Fake Player:isConnected; the local player is always connected.
+	---@return boolean connected Always true.
 	isConnected = function()
 		return true
 	end,
 }
 local external = {
+	--- Fake SlimServer:getIpPort for an external LMS.
+	---@return string ip "192.168.1.10".
+	---@return integer port 9000.
 	getIpPort = function()
 		return "192.168.1.10", 9000
 	end,
+	--- Fake SlimServer:isPasswordProtected; the external LMS is open.
+	---@return boolean protected Always false.
 	isPasswordProtected = function()
 		return false
 	end,
+	--- Fake SlimServer:getVersion for the external LMS.
+	---@return string version "7.9".
 	getVersion = function()
 		return "7.9"
 	end,
+	--- Fake SlimServer:isCompatible; the external LMS is compatible.
+	---@return boolean compatible Always true.
 	isCompatible = function()
 		return true
 	end,
 }
 local loopback = {
+	--- Fake SlimServer:getIpPort for the loopback (local Base) server.
+	---@return string ip "127.0.0.1".
+	---@return integer port 9000.
 	getIpPort = function()
 		return "127.0.0.1", 9000
 	end,
 }
+--- Fake Player:getSlimServer returning the external LMS.
+---@return table server The `external` fake server.
 selected.getSlimServer = function()
 	return external
 end
 Player = {
+	--- Fake Player.getLocalPlayer returning the selected fake player.
+	---@return table player The `selected` fake player.
 	getLocalPlayer = function()
 		return selected
 	end,
 }
 local connections = 0
 local chooser = {
+	--- Original ChooseMusicSource:_doConnectPlayer that counts connections.
 	_doConnectPlayer = function()
 		connections = connections + 1
 	end,
+	--- No-op original ChooseMusicSource:selectServer.
 	selectServer = function() end,
 }
 local originalConnect, originalSelect =
@@ -84,10 +118,20 @@ local originalConnect, originalSelect =
 -- replaces methods when a freed applet is reopened, even with a surviving module.
 local decoy =
 	{ _doConnectPlayer = originalConnect, selectServer = originalSelect }
+--- Module loader returning a decoy ChooseMusicSource applet.
+---
+--- The decoy must stay unpatched: only the instance returned by
+--- appletManager:loadApplet is the managed chooser.
+---@return table applet The `decoy` table.
 package.preload["applets.ChooseMusicSource.ChooseMusicSourceApplet"] = function()
 	return decoy
 end
 appletManager = {
+	--- Fake appletManager:loadApplet returning the current chooser instance.
+	---@param _ table appletManager (unused).
+	---@param name string Applet name.
+	---@return table|string applet `chooser` for ChooseMusicSource, otherwise
+	---   the string "another-applet".
 	loadApplet = function(_, name)
 		if name == "ChooseMusicSource" then
 			return chooser
@@ -105,29 +149,41 @@ local player = setmetatable({
 	pendingStation = station,
 	currentMetadata = "track",
 	hlsMetadata = {
+		--- Fake HlsMetadata:stop that counts stops in `metadataStops`.
 		stop = function()
 			metadataStops = metadataStops + 1
 		end,
 	},
 	playlistResolver = {
+		--- Fake playlist resolver cancel that counts calls in `cancel`.
 		cancelPlaylist = function()
 			cancel = cancel + 1
 		end,
 	},
 	callbacks = {
+		--- Fake onHandoff callback that counts handoffs in `handed`.
 		onHandoff = function()
 			handed = handed + 1
 		end,
 	},
 	log = { info = function() end },
+	--- Fake _cancelReconnect that clears the pending reconnect timer.
+	---@param self table Player under test.
 	_cancelReconnect = function(self)
 		self.reconnectTimer = nil
 	end,
+	--- No-op stub for resetting the stall watchdog.
 	_resetWatchdog = function() end,
+	--- No-op stub for resetting the audio recovery state.
 	_resetAudioRecovery = function() end,
+	--- Fake _stopPlayback that counts calls in `stops`.
 	_stopPlayback = function()
 		stops = stops + 1
 	end,
+	--- Fake _notifyState asserting that a handoff reports STOPPED.
+	---@param _ table Player (unused).
+	---@param _ table Station (unused).
+	---@param state string Reported playback state.
 	_notifyState = function(_, _, state)
 		assert(state == "STOPPED")
 	end,
@@ -156,13 +212,22 @@ for reopen = 1, 3 do
 end
 local tracedHeaders, tracedClose
 player.streamTrace = {
+	--- Fake stream trace header hook that records the parsed response.
+	---@param _ table Trace (unused).
+	---@param status integer HTTP status code.
+	---@param headers table<string, string> Parsed response headers.
 	headers = function(_, status, headers)
 		tracedHeaders = { status, headers }
 	end,
+	--- Fake stream trace finish hook that records the close reason.
+	---@param _ table Trace (unused).
+	---@param reason string Disconnect reason.
+	---@param bytes integer|string Byte count, or "unknown".
 	finish = function(_, reason, bytes)
 		tracedClose = { reason, bytes }
 	end,
 }
+--- No-op _handleDisconnect so the trace check has no side effects.
 player._handleDisconnect = function() end
 -- Keep the playback-state callbacks out of this header-only trace check.
 player.intentionalStop = true

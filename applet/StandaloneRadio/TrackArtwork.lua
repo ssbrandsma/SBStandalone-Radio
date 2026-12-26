@@ -19,10 +19,21 @@ local API_HOST = "api.lms-community.org"
 local MAX_RESPONSE_BYTES = 16 * 1024
 local REQUEST_TIMEOUT_MS = 15000
 
+--- Strips leading and trailing whitespace from a value's string form.
+---
+---@param value any Value to trim; nil becomes "".
+---@return string trimmed Trimmed text.
+---@return integer count Number of gsub substitutions (from gsub).
 local function trim(value)
 	return tostring(value or ""):gsub("^%s*(.-)%s*$", "%1")
 end
 
+--- Percent-encodes a string for use as one URL path segment.
+---
+--- Every byte except RFC 3986 unreserved characters becomes %XX.
+---
+---@param value string Raw segment text.
+---@return string encoded Encoded segment.
 local function encodePathSegment(value)
 	return (
 		string.gsub(value, "[^%w%-%._~]", function(character)
@@ -31,6 +42,11 @@ local function encodePathSegment(value)
 	)
 end
 
+--- Validates an artwork URL returned by the track artwork API.
+---
+---@param value any Picture field from the API response.
+---@return string|nil url Trimmed URL when UrlTransport.artworkUrl accepts
+---  it, otherwise nil.
 local function httpPictureUrl(value)
 	local url = trim(value)
 	if not UrlTransport.artworkUrl(url) then
@@ -39,6 +55,11 @@ local function httpPictureUrl(value)
 	return url
 end
 
+--- Creates a track artwork looker-up backed by api.lms-community.org.
+---
+---@param options table Fields: log (logger) and onArtworkUrl (optional
+---  fun(station, streamTitle, pictureUrl, stationGeneration) for results).
+---@return table artwork New TrackArtwork instance with its own Resolver.
 function new(options)
 	return setmetatable({
 		log = options.log,
@@ -48,6 +69,12 @@ function new(options)
 	}, TrackArtwork)
 end
 
+--- Tells whether a lookup result still matches the latest request.
+---
+---@param generation integer Lookup generation captured at request time.
+---@param key string Artist/title key of the request.
+---@param station table Station the request was made for.
+---@return boolean current True when generation, key and station id match.
 function TrackArtwork:_isCurrent(generation, key, station)
 	return self.generation == generation
 		and self.currentKey == key
@@ -55,6 +82,7 @@ function TrackArtwork:_isCurrent(generation, key, station)
 end
 
 -- Only the latest title's lookup may hold a socket.
+--- Cancels the in-flight lookup, if any, closing its socket.
 function TrackArtwork:_cancel()
 	local cancel = self.cancel
 	self.cancel = nil
@@ -63,6 +91,11 @@ function TrackArtwork:_cancel()
 	end
 end
 
+--- Cancels any lookup and forgets the current track for a station change.
+---
+--- Bumps the generation so late results are ignored.
+---
+---@param station table|nil New current station, or nil for none.
 function TrackArtwork:reset(station)
 	self:_cancel()
 	self.generation = self.generation + 1
@@ -70,6 +103,17 @@ function TrackArtwork:reset(station)
 	self.currentStationId = station and station.id or nil
 end
 
+--- Looks up cover art for the track named by an ICY StreamTitle.
+---
+--- Does nothing without JSON support, when the title has no artist, or
+--- when the same track on the same station was already requested. Starts
+--- an HTTP request (replacing any older one); on success with a valid
+--- picture URL it calls onArtworkUrl. Stale results are dropped.
+---
+---@param station table|nil Current station (uses station.id).
+---@param streamTitle string|nil Raw StreamTitle ("Artist - Title").
+---@param stationGeneration any Opaque playback generation passed back to
+---  onArtworkUrl so the caller can drop stale artwork.
 function TrackArtwork:lookup(station, streamTitle, stationGeneration)
 	if not station or not json then
 		return

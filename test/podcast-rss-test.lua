@@ -1,4 +1,11 @@
 local Parser = require("applets.StandaloneRadio.PodcastRssParser")
+--- Parses an RSS document by feeding it to the parser in 37-byte chunks.
+---
+--- The small chunks exercise tags and entities split across writes.
+---@param xml string Complete RSS document.
+---@param options table|nil Parser options passed to PodcastRssParser.new.
+---@return table|nil result Parsed feed from finish(), or nil on error.
+---@return string|nil err Error from write() or finish() on failure.
 local function parse(xml, options)
 	local reader = Parser.new(options)
 	for at = 1, #xml, 37 do

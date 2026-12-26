@@ -26,6 +26,12 @@ local MAX_PLAYLIST_BYTES = 64 * 1024
 local MAX_REDIRECTS = 5
 local MAX_PLAYLISTS = 5
 
+--- Splits an http(s) URL into the parts used for requests.
+---
+---@param url any URL; converted with tostring (nil becomes "").
+---@return table|nil parts Fields scheme, host, port (number, defaulted),
+--- path and url (normalised with a "/" path), or nil when invalid.
+---@return string|nil err Error message for an invalid URL.
 local function parseUrl(url)
 	local normalized, scheme, host, port, path =
 		Stations.splitUrl(tostring(url or ""))
@@ -41,6 +47,11 @@ local function parseUrl(url)
 	}
 end
 
+--- Looks up an HTTP header value case-insensitively.
+---
+---@param headers table|nil Response headers keyed by name.
+---@param wanted string Lower-case header name.
+---@return string|nil value Header value, or nil when absent.
 local function header(headers, wanted)
 	for name, value in pairs(headers or {}) do
 		if string.lower(name) == wanted then
@@ -49,6 +60,12 @@ local function header(headers, wanted)
 	end
 end
 
+--- Resolves a possibly relative location against a base URL.
+---
+---@param base string Base URL.
+---@param location any Location or link value; must be a non-empty string.
+---@return string|nil url Normalised absolute http(s) URL, or nil/false
+--- when unusable.
 local function absoluteUrl(base, location)
 	if type(location) ~= "string" or location == "" then
 		return nil
@@ -57,6 +74,14 @@ local function absoluteUrl(base, location)
 	return parsed and parsed.url
 end
 
+--- Resolves a playlist entry, replacing loopback hosts with the base host.
+---
+--- Some servers list streams as localhost/127.0.0.1/0.0.0.0; those are
+--- rewritten to the host the playlist was fetched from, keeping the port.
+---
+---@param base string URL the playlist was fetched from.
+---@param location string Entry from the playlist.
+---@return string|nil url Absolute stream URL, or nil when unusable.
 local function usablePlaylistUrl(base, location)
 	local resolved = absoluteUrl(base, location)
 	local baseParts = parseUrl(base)
@@ -75,6 +100,10 @@ local function usablePlaylistUrl(base, location)
 		.. resolvedParts.path
 end
 
+--- Returns a djb2-style hash of a URL, used as fallback station key.
+---
+---@param url string Stream URL.
+---@return string key Decimal hash string.
 local function stationKey(url)
 	local hash = 5381
 	for index = 1, #url do
@@ -83,6 +112,13 @@ local function stationKey(url)
 	return tostring(hash)
 end
 
+--- Returns the first stream location in an M3U or PLS playlist body.
+---
+--- PLS "FileN=" entries are preferred; for non-PLS bodies the first
+--- non-comment line is used.
+---
+---@param body string|nil Playlist body.
+---@return string|nil location Trimmed location, or nil when none found.
 local function playlistUrl(body)
 	local isPLS = string.find(string.lower(body or ""), "%[playlist%]") ~= nil
 	for line in string.gmatch(body or "", "[^\r\n]+") do
@@ -97,6 +133,10 @@ local function playlistUrl(body)
 	end
 end
 
+--- Tells whether a URL path ends in .m3u, .m3u8 or .pls.
+---
+---@param url any URL; the query and fragment are ignored.
+---@return boolean playlist True for playlist file extensions.
 function isPlaylistUrl(url)
 	local path = string.match(string.lower(tostring(url or "")), "^[^?#]+")
 		or ""
@@ -106,6 +146,16 @@ end
 
 -- HLS may contain absolute or relative segment URLs. Neither is a complete
 -- continuous stream: never pass its first segment to the ordinary decoder.
+--- Extracts the stream URL from a fetched playlist response.
+---
+--- HLS playlists (#EXT-X- tags) return the base URL with type "hls".
+--- Otherwise the first M3U/PLS entry is resolved via usablePlaylistUrl.
+---
+---@param base string URL the playlist was fetched from.
+---@param body any Response body.
+---@return string|nil url Stream URL, or nil when none is usable.
+---@return string|nil err Error message when no stream was found.
+---@return string|nil kind "hls" for HLS playlists.
 function resolvePlaylistResponse(base, body)
 	if type(body) ~= "string" then
 		return nil, "OPML playlist is empty"
@@ -124,6 +174,11 @@ function resolvePlaylistResponse(base, body)
 	return resolved
 end
 
+--- Creates an OPML client for one directory provider.
+---
+---@param options table Fields log, provider (from OpmlProviders.get),
+--- optional userAgent, rssMaxBytes, rssMaxEpisodes and httpsProxyStatus.
+---@return table client OpmlClient instance.
 function new(options)
 	return setmetatable({
 		log = options.log,
@@ -136,14 +191,41 @@ function new(options)
 	}, OpmlClient)
 end
 
+--- Returns the provider's root directory URL.
+---
+---@return string|nil url Root OPML URL, or nil without one.
 function OpmlClient:rootUrl()
 	return self.provider and self.provider.root
 end
 
+--- Returns the provider's search URL template containing {QUERY}.
+---
+---@return string|nil url Search URL template, or nil without search.
 function OpmlClient:searchUrl()
 	return self.provider and self.provider.search
 end
 
+--- Performs a bounded, cancellable HTTP GET with redirects and tracing.
+---
+--- Resolves the host, streams the body (into a consumer when given),
+--- follows up to MAX_REDIRECTS redirects, enforces maxBytes and a 15 s
+--- timeout (180 s once an RSS feed is detected). For playlist fetches a
+--- direct audio response completes at once with an empty body. The callback
+--- fires at most once and never after cancellation.
+---
+---@param url string Request URL.
+---@param accept string Accept header value.
+---@param maxBytes integer Maximum response size in bytes.
+---@param redirects integer Redirects already followed.
+---@param callback fun(body: string|table|nil, err: string|nil,
+--- mime: string|nil, effective: string|nil, traceId: any) Result handler;
+--- body is the consumer's result when consumerFactory is used.
+---@param visited table<string, boolean>|nil URLs already requested.
+---@param parent any Trace id of the request that redirected here.
+---@param consumerFactory fun(): table|nil Creates a streaming parser with
+--- write/finish/close (e.g. PodcastRssParser reader).
+---@return function|false cancel Cancels the request, or false when the URL
+--- was rejected (the callback has then already been called).
 function OpmlClient:_fetch(
 	url,
 	accept,
@@ -176,6 +258,9 @@ function OpmlClient:_fetch(
 	local finished, cancelled = false, false
 	local timer, socketRef, childCancel, consumer, rssTimer
 	local originalCallback = callback
+	--- Cancels the request: closes the consumer, timer, redirect and socket.
+	---
+	--- Does nothing once the request finished or was already cancelled.
 	local function cancel()
 		if cancelled or finished then
 			return
@@ -198,6 +283,14 @@ function OpmlClient:_fetch(
 			socketRef:close("cancelled")
 		end
 	end
+	--- Delivers the result once: stops the timer, closes the consumer and
+	--- finishes the trace before calling the original callback.
+	---
+	---@param body string|table|nil Response body or parsed result.
+	---@param err string|nil Error message.
+	---@param mime string|nil Response content type.
+	---@param effective string|nil Final URL after redirects.
+	---@return any result Return value of the original callback.
 	callback = function(body, err, mime, effective)
 		if finished or cancelled then
 			return
@@ -215,6 +308,7 @@ function OpmlClient:_fetch(
 		end
 		return originalCallback(body, err, mime, effective, trace and trace.id)
 	end
+	--- Timer callback: fails the request with a timeout and closes the socket.
 	local function timedOut()
 		if finished or cancelled then
 			return
@@ -263,6 +357,11 @@ function OpmlClient:_fetch(
 		local socket
 		local completed = false
 		local chunks, bytes = {}, 0
+		--- Aborts the response: drops buffered data, closes the
+		--- socket and fails the request.
+		---
+		---@param message string|nil Error message (default
+		--- "OPML response is too large").
 		local function tooLarge(message)
 			if completed then
 				return
@@ -479,6 +578,14 @@ function OpmlClient:_fetch(
 					Accept = accept,
 					Connection = "close",
 				},
+				--- Inspects response headers as soon as they arrive.
+				---
+				--- For playlist fetches, a 200 audio/* response
+				--- completes immediately with an empty body and the
+				--- socket is closed. Rejects bodies whose
+				--- Content-Length exceeds maxBytes.
+				---
+				---@param headers table Response headers.
 				headersSink = function(headers)
 					responseHeaders = headers
 					local mime =
@@ -529,6 +636,16 @@ function OpmlClient:_fetch(
 		if consumerFactory and socket.t_addRead then
 			local addRead = socket.t_addRead
 			local burstLogged = false
+			--- Wraps SocketHttp:t_addRead so an RSS read drains
+			--- up to 16 blocks per poll.
+			---
+			--- The burst stops after 8 ms of CPU time or when the
+			--- response ended; the first burst's budget is logged.
+			---
+			---@param instance table SocketHttp instance.
+			---@param pump function Original read pump.
+			---@param timeout number|nil Read timeout passed through.
+			---@return any result Return value of the original t_addRead.
 			socket.t_addRead = function(instance, pump, timeout)
 				return addRead(instance, function(...)
 					local started = os.clock()
@@ -566,6 +683,9 @@ function OpmlClient:_fetch(
 				end, timeout)
 			end
 		end
+		--- Returns the extra request headers sent on this socket.
+		---
+		---@return table headers Header table with the client's User-Agent.
 		socket.t_getSendHeaders = function()
 			return { ["User-Agent"] = self.userAgent }
 		end
@@ -589,6 +709,11 @@ function OpmlClient:_fetch(
 end
 
 -- Cancel only playlist work, not a directory/search request on this client.
+--- Cancels playlist resolution work only.
+---
+--- Calls the pending playlist cancel function, bumps playlistGeneration so
+--- late callbacks are ignored and closes the playlist socket. Directory or
+--- search requests on this client are left running.
 function OpmlClient:cancelPlaylist()
 	if type(self.playlistCancel) == "function" then
 		self.playlistCancel()
@@ -609,6 +734,15 @@ end
 
 -- Only custom directories opt into this short-lived, RAM-only two-page cache.
 -- At most one distinct directory fetch is active; identical requests coalesce.
+--- Fetches and parses a directory (OPML or RSS podcast).
+---
+--- Providers with directoryCacheTtl get a RAM cache of the last two
+--- directories and coalesce identical concurrent requests (max 8 listeners);
+--- a different concurrent URL fails with "busy".
+---
+---@param url string Directory URL.
+---@param callback fun(directory: table|nil, err: string|nil) Result.
+---@return function|false cancel Cancels this listener's interest.
 function OpmlClient:fetchDirectory(url, callback)
 	local ttl = self.provider and self.provider.directoryCacheTtl
 	if not ttl then
@@ -687,6 +821,15 @@ function OpmlClient:fetchDirectory(url, callback)
 	end
 end
 
+--- Fetches a directory without caching and normalises its links.
+---
+--- Applies provider.prepareUrl, parses the body with PodcastRssParser, makes
+--- url/image/icon/homepage absolute against the final URL and sets
+--- result.url to that URL.
+---
+---@param url string Directory URL.
+---@param callback fun(directory: table|nil, err: string|nil) Result.
+---@return function|false cancel Cancel function from _fetch.
 function OpmlClient:_fetchDirectory(url, callback)
 	if self.provider and self.provider.prepareUrl then
 		url = self.provider.prepareUrl(url)
@@ -708,6 +851,11 @@ function OpmlClient:_fetchDirectory(url, callback)
 				result, parseErr = parseDirectoryResponse(body, contentType)
 			end
 			if result then
+				--- Makes entry links absolute, recursively, and
+				--- applies prepareUrl to entry urls.
+				---
+				---@param entries table[]|nil Directory entries;
+				--- modified in place.
 				local function normalize(entries)
 					for _, entry in ipairs(entries or {}) do
 						for _, field in ipairs({
@@ -755,6 +903,12 @@ function OpmlClient:_fetchDirectory(url, callback)
 	)
 end
 
+--- Parses a buffered OPML response, rejecting HTML pages.
+---
+---@param body any Response body.
+---@param contentType string|nil Response content type.
+---@return table|nil directory Parsed directory.
+---@return string|nil err Error message.
 function parseDirectoryResponse(body, contentType)
 	if type(body) ~= "string" then
 		return nil, "OPML response is empty"
@@ -768,6 +922,10 @@ function parseDirectoryResponse(body, contentType)
 	return OpmlParser.parse(body)
 end
 
+--- Returns the first supported codec named in an OPML formats string.
+---
+---@param formats any Codec or comma-separated formats (e.g. "aac,mp3").
+---@return string|nil codec Supported codec ("aacplus" maps to "aac+").
 local function preferredCodec(formats)
 	local supported = {
 		mp3 = true,
@@ -790,6 +948,19 @@ local function preferredCodec(formats)
 end
 
 -- Return a bounded candidate list without fetching audio payloads.
+--- Extracts up to 16 stream candidates from a resolver response.
+---
+--- HLS bodies yield the base URL as an HLS candidate. OPML bodies yield
+--- audio and link entries with a supported or undeclared codec (links are
+--- marked as resolvers); M3U/PLS bodies yield their entries. Audio payloads
+--- are never fetched.
+---
+---@param base string URL the response came from.
+---@param body any Response body.
+---@param contentType string|nil Response content type (unused).
+---@return table[]|nil candidates Entries with url, codec, resolver, bitrate
+--- or hls.
+---@return string|nil err Error when no candidate was found.
 function streamCandidates(base, body, contentType)
 	if type(body) ~= "string" then
 		return nil, "OPML resolver response is empty"
@@ -799,6 +970,12 @@ function streamCandidates(base, body, contentType)
 		return { { url = base, hls = true } }
 	end
 	local candidates = {}
+	--- Adds a candidate when it is an http(s) URL within limits.
+	---
+	---@param location any Stream location.
+	---@param codec string|nil Declared codec.
+	---@param resolver boolean|nil True when the URL must be resolved again.
+	---@param bitrate number|nil Declared bitrate.
 	local function add(location, codec, resolver, bitrate)
 		if #candidates >= 16 or type(location) ~= "string" then
 			return
@@ -823,6 +1000,9 @@ function streamCandidates(base, body, contentType)
 		if not directory then
 			return nil, err
 		end
+		--- Recursively adds audio and link entries with usable codecs.
+		---
+		---@param entries table[]|nil OPML entries.
 		local function collect(entries)
 			for _, entry in ipairs(entries or {}) do
 				if
@@ -864,6 +1044,15 @@ function streamCandidates(base, body, contentType)
 	return candidates
 end
 
+--- Converts an OPML audio entry into a station table.
+---
+--- Builds ids from the provider's stationKey, guide_id, id or a URL hash,
+--- copies catalog metadata, marks podcast episodes and lets the provider
+--- decorate non-episode stations.
+---
+---@param item table|nil OPML entry.
+---@return table|nil station Normalised station, or nil when invalid.
+---@return string|nil err Error message.
 function OpmlClient:toStation(item)
 	if not item or item.type ~= "audio" or not item.url then
 		return nil, "invalid OPML station"
@@ -923,6 +1112,18 @@ function OpmlClient:toStation(item)
 	return Stations.normalize(station)
 end
 
+--- Resolves a station's playlist or resolver URL to a playable stream.
+---
+--- Cancels earlier playlist work. Direct and HLS stations (unless
+--- resolution is required or forced) are passed through at once. Otherwise
+--- playlists are fetched recursively (depth MAX_PLAYLISTS, 8 requests) and
+--- candidates are tried in order until one normalises.
+---
+---@param station table Station to resolve.
+---@param callback fun(station: table|nil, err: string|nil, code: any)
+--- Called once unless superseded by another resolution.
+---@param force boolean|nil Resolve even plain-looking URLs.
+---@return boolean started Always true.
 function OpmlClient:resolveStation(station, callback, force)
 	self:cancelPlaylist()
 	local generation = self.playlistGeneration
@@ -945,6 +1146,11 @@ function OpmlClient:resolveStation(station, callback, force)
 	local resolutionTrace
 	local resolutionType = url:lower():match("%.m3u8[%?#]?") and "hls"
 		or "playlist"
+	--- Logs the outcome and calls the callback once for this generation.
+	---
+	---@param result table|nil Resolved station.
+	---@param err string|nil Error message.
+	---@param code any Optional error code passed through.
 	local function finish(result, err, code)
 		if finished or generation ~= self.playlistGeneration then
 			return
@@ -964,6 +1170,11 @@ function OpmlClient:resolveStation(station, callback, force)
 		callback(result, err, code)
 	end
 	local resolve
+	--- Fetches one playlist level and tries its candidates.
+	---
+	---@param current string Playlist or resolver URL.
+	---@param depth integer Current nesting depth.
+	---@param done fun(result: table|nil, err: string|nil) Completion handler.
 	resolve = function(current, depth, done)
 		if generation ~= self.playlistGeneration then
 			return
@@ -1007,6 +1218,11 @@ function OpmlClient:resolveStation(station, callback, force)
 					return
 				end
 				local index = 0
+				--- Tries the next candidate, recursing into
+				--- nested playlists and resolvers.
+				---
+				---@param lastError string|nil Error from the
+				--- previous candidate.
 				local function nextCandidate(lastError)
 					index = index + 1
 					local candidate = candidates[index]

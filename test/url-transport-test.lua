@@ -2,6 +2,9 @@ package.path = "./applet/StandaloneRadio/?.lua;" .. package.path
 
 local transport = require("UrlTransport")
 
+--- Asserts that two values are equal, reporting both on failure.
+---@param actual any Value produced by UrlTransport.
+---@param expected any Expected value.
 local function equal(actual, expected)
 	assert(
 		actual == expected,

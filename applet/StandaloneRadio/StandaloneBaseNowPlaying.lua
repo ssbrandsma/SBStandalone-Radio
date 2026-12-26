@@ -34,6 +34,11 @@ local STATE_MAP = {
 	STOPPED = "stopped",
 }
 
+--- Strips leading and trailing whitespace from a value's string form.
+---
+---@param value any Value to trim; nil becomes "".
+---@return string trimmed Trimmed text.
+---@return integer count Number of gsub substitutions (from gsub).
 local function trim(value)
 	return tostring(value or ""):gsub("^%s*(.-)%s*$", "%1")
 end
@@ -69,6 +74,13 @@ local CP1252 = {
 	[159] = 376,
 }
 
+--- Checks that a string is well-formed UTF-8.
+---
+--- Rejects overlong forms, surrogates, code points above U+10FFFF and
+--- truncated or invalid continuation bytes.
+---
+---@param value string Bytes to validate.
+---@return boolean valid True when the whole string is valid UTF-8.
 local function validUtf8(value)
 	local index = 1
 	while index <= #value do
@@ -105,6 +117,10 @@ local function validUtf8(value)
 	return true
 end
 
+--- Encodes a code point between U+0080 and U+FFFF as UTF-8.
+---
+---@param code integer Code point (128-65535).
+---@return string bytes Two- or three-byte UTF-8 sequence.
 local function utf8Char(code)
 	if code < 2048 then
 		return string.char(192 + math.floor(code / 64), 128 + code % 64)
@@ -118,6 +134,11 @@ end
 
 -- Base rejects invalid UTF-8 and the JSON encoder emits raw control bytes, so
 -- either would fail the whole update. Treat non-UTF-8 text as CP1252/Latin-1.
+--- Makes text safe for Base: control bytes become spaces and non-UTF-8
+--- text is transcoded from CP1252/Latin-1 to UTF-8.
+---
+---@param value any Text to clean; nil becomes "".
+---@return string text Valid UTF-8 without control characters.
 local function cleanText(value)
 	value = string.gsub(tostring(value or ""), "[%z\1-\31]", " ")
 	if validUtf8(value) then
@@ -131,6 +152,11 @@ local function cleanText(value)
 	)
 end
 
+--- Cleans an optional metadata string and enforces a size limit.
+---
+---@param value any Candidate value; non-strings yield nil.
+---@param maximum integer Exclusive byte limit of the Base field.
+---@return string|nil text Cleaned text, or nil when empty or too long.
 local function metadataText(value, maximum)
 	if type(value) ~= "string" then
 		return nil
@@ -142,6 +168,10 @@ local function metadataText(value, maximum)
 	return value
 end
 
+--- Computes a deterministic djb2-style hash of a string.
+---
+---@param value string Text to hash.
+---@return string hash Decimal hash modulo 2^31-1.
 local function hashText(value)
 	local hash = 5381
 	for i = 1, #value do
@@ -151,6 +181,11 @@ local function hashText(value)
 end
 
 -- Base's id buffers are 192 bytes; an oversized id would fail every update.
+--- Cleans an id and replaces it with a hash when it would overflow Base's
+--- 192-byte id buffer.
+---
+---@param id any Raw id.
+---@return string id Id shorter than 192 bytes ("radio:id:<hash>" if not).
 local function boundedId(id)
 	id = cleanText(id)
 	if #id < 192 then
@@ -160,6 +195,10 @@ local function boundedId(id)
 end
 
 -- Match Base's existing 256-byte text fields without cutting UTF-8 codepoints.
+--- Cleans text and truncates it to 255 bytes on a UTF-8 boundary.
+---
+---@param value any Text for a 256-byte Base field.
+---@return string text Cleaned, possibly truncated text.
 local function bounded(value)
 	value = cleanText(value)
 	local length = 255
@@ -176,6 +215,13 @@ local function bounded(value)
 	return value:sub(1, length)
 end
 
+--- Derives the stable, credential-free Now Playing id for a station.
+---
+--- Prefers "radio:<source>:<stationuuid>", then "radio:<id>" when the id
+--- is meaningful, else a hash of the playlist/stream URL without userinfo.
+---
+---@param station table|nil Station record.
+---@return string id Bounded station id.
 local function safeStationId(station)
 	local uuid = trim(station and station.stationuuid)
 	if uuid ~= "" then
@@ -202,12 +248,19 @@ local function safeStationId(station)
 	return "radio:url:" .. hashText(url)
 end
 
+--- Returns the station's display name (name, id or nameToken), bounded.
+---
+---@param station table|nil Station record.
+---@return string name Cleaned name of at most 255 bytes.
 local function stationName(station)
 	return bounded(
 		trim(station and (station.name or station.id or station.nameToken))
 	)
 end
 
+--- Builds the claim capabilities table with every remote control disabled.
+---
+---@return table capabilities Map of capability name to false.
 local function falseCapabilities()
 	return {
 		play = false,
@@ -220,6 +273,14 @@ local function falseCapabilities()
 	}
 end
 
+--- Creates a client for Standalone Base's Now Playing HTTP API.
+---
+---@param options table|nil Fields: log, debug (verbose logging), host and
+---  port (default 127.0.0.1:9000), request (optional fun(method, path,
+---  payload, callback) replacing HTTP, for tests), timerFactory (optional
+---  Timer constructor), isPlaybackOwner (fun(): boolean) and onPublished
+---  (fun(stationGeneration), called after a generation's first update).
+---@return table client New, idle Client.
 function new(options)
 	options = options or {}
 	local client = setmetatable({
@@ -240,18 +301,31 @@ function new(options)
 	return client
 end
 
+--- Logs a message with the Now Playing API prefix if the level exists.
+---
+---@param level string Logger method name ("info", "warn", ...).
+---@param ... any Message parts.
 function Client:_log(level, ...)
 	if self.log and self.log[level] then
 		self.log[level](self.log, "StandaloneRadio NowPlayingAPI: ", ...)
 	end
 end
 
+--- Logs at info level only when debug logging is enabled.
+---
+---@param ... any Message parts.
 function Client:_debug(...)
 	if self.debug then
 		self:_log("info", ...)
 	end
 end
 
+--- Creates a timer via the injected factory or Jive's Timer.
+---
+---@param delay number Interval in milliseconds.
+---@param callback function Timer callback.
+---@param once boolean|nil True for a one-shot timer.
+---@return table|nil timer Unstarted timer, or nil when no Timer exists.
 function Client:_timer(delay, callback, once)
 	if self.timerFactory then
 		return self.timerFactory(delay, callback, once)
@@ -262,6 +336,9 @@ function Client:_timer(delay, callback, once)
 	return Timer(delay, callback, once)
 end
 
+--- Stops and clears the timer stored in a named field.
+---
+---@param name string Field name ("retryTimer", "heartbeatTimer", ...).
 function Client:_stopTimer(name)
 	local timer = self[name]
 	self[name] = nil
@@ -270,10 +347,19 @@ function Client:_stopTimer(name)
 	end
 end
 
+--- Increments the snapshot revision so the next sync publishes an update.
 function Client:_bump()
 	self.revision = self.revision + 1
 end
 
+--- Builds the /api/nowplaying/update payload for the current station.
+---
+--- Combines station properties, declared and observed audio, ICY or timed
+--- HLS metadata (episode data for podcasts) and artwork, all cleaned and
+--- bounded for Base.
+---
+---@return table|nil snapshot Payload without session_id, or nil when no
+---  station is active.
 function Client:_snapshot()
 	local station = self.station
 	if not station then
@@ -348,6 +434,17 @@ end
 -- RequestHttp historically considers only status 200 successful. Override its
 -- response dispatch per request so the API's standards-compliant 201 claim
 -- response remains available without patching SqueezePlay globally.
+--- Sends a JSON request to the Now Playing API over SocketHttp.
+---
+--- Overrides t_setResponseBody so non-200 statuses such as 201 still reach
+--- the callback. Bodies over 16 KiB are reported as errors. Stores the
+--- socket in self.http so a timeout can close it.
+---
+---@param method string HTTP method ("GET" or "POST").
+---@param path string Request path.
+---@param payload table|nil JSON body for POST requests.
+---@param callback fun(status: integer|nil, body: string|nil, err: string|nil)
+---  Called once.
 function Client:_nativeRequest(method, path, payload, callback)
 	if not (okHttp and okSocket and okLtn12 and okJson) then
 		callback(nil, nil, "HTTP/JSON support unavailable")
@@ -356,6 +453,11 @@ function Client:_nativeRequest(method, path, payload, callback)
 	local body = payload and json.encode(payload) or ""
 	local completed = false
 	local request
+	--- Delivers the response to the callback only once.
+	---
+	---@param status integer|nil HTTP status.
+	---@param response string|nil Response body.
+	---@param err string|nil Error message.
 	local function finish(status, response, err)
 		if completed then
 			return
@@ -389,6 +491,10 @@ function Client:_nativeRequest(method, path, payload, callback)
 			},
 		}
 	)
+	--- Completes the request for any status, enforcing the size limit.
+	---
+	---@param instance table The RequestHttp receiving the body.
+	---@param response string|nil Complete response body.
 	request.t_setResponseBody = function(instance, response)
 		local status = instance:t_getResponseStatus()
 		if type(response) == "string" and #response > MAX_RESPONSE_BYTES then
@@ -399,6 +505,9 @@ function Client:_nativeRequest(method, path, payload, callback)
 	end
 	local socket =
 		SocketHttp(jnt, self.host, self.port, "StandaloneRadioNowPlayingAPI")
+	--- Supplies the User-Agent header for Now Playing API requests.
+	---
+	---@return table headers Extra request headers.
 	socket.t_getSendHeaders = function()
 		return { ["User-Agent"] = "StandaloneRadio/0.9.22" }
 	end
@@ -411,6 +520,13 @@ function Client:_nativeRequest(method, path, payload, callback)
 	end
 end
 
+--- Sends a request through the injected request function or native HTTP.
+---
+---@param method string HTTP method.
+---@param path string Request path.
+---@param payload table|nil JSON body.
+---@param callback fun(status: integer|nil, body: string|nil, err: string|nil)
+---  Response callback.
 function Client:_request(method, path, payload, callback)
 	if self.requestFn then
 		self.requestFn(method, path, payload, callback)
@@ -419,6 +535,12 @@ function Client:_request(method, path, payload, callback)
 	self:_nativeRequest(method, path, payload, callback)
 end
 
+--- Schedules a sync after a failure with stepped backoff (2-30 s).
+---
+--- Does nothing when no activation or release is pending or a retry
+--- timer is already set.
+---
+---@param reason string Failure description for the log.
 function Client:_scheduleRetry(reason)
 	if not self.activeIntent and not self.releaseRequested then
 		return
@@ -440,6 +562,9 @@ function Client:_scheduleRetry(reason)
 	end
 end
 
+--- Starts the repeating 45 s heartbeat timer if not running.
+---
+--- Each tick sends a heartbeat while a session is active and idle.
 function Client:_startHeartbeat()
 	if self.heartbeatTimer then
 		return
@@ -454,6 +579,7 @@ function Client:_startHeartbeat()
 	end
 end
 
+--- Forgets the session, resets published state and stops the heartbeat.
 function Client:_invalidateSession()
 	self.sessionId, self.sessionGeneration = nil, nil
 	self.publishedStationGeneration = nil
@@ -461,6 +587,19 @@ function Client:_invalidateSession()
 	self:_stopTimer("heartbeatTimer")
 end
 
+--- Sends one API request with a 15 s timeout, decoding JSON responses.
+---
+--- Only one request is in flight at a time. A timeout closes the socket
+--- and schedules a retry; late responses of superseded requests are
+--- dropped. Undecodable bodies set err to "invalid JSON response".
+---
+---@param kind string Request kind for logs ("claim", "update", ...).
+---@param method string HTTP method.
+---@param path string Request path.
+---@param payload table|nil JSON body.
+---@param handler fun(status: integer|nil, response: table|nil, err: any)
+---  Called with the decoded response.
+---@return boolean sent False when another request is in flight.
 function Client:_send(kind, method, path, payload, handler)
 	if self.inFlight then
 		return false
@@ -526,6 +665,10 @@ function Client:_send(kind, method, path, payload, handler)
 	return true
 end
 
+--- Claims the Now Playing session for the radio source.
+---
+--- On a 201 with a session id and generation, stores the session, starts
+--- the heartbeat and syncs; otherwise schedules a retry.
 function Client:_claim()
 	if not self.activeIntent or self.sessionId then
 		return
@@ -563,6 +706,11 @@ function Client:_claim()
 	end)
 end
 
+--- Checks whether another source took over Now Playing after a lost
+--- session.
+---
+--- If another source is active the radio gives up its claim; otherwise it
+--- syncs (and so reclaims). Failures schedule a retry.
 function Client:_probeOwnership()
 	self:_send(
 		"status",
@@ -593,6 +741,8 @@ function Client:_probeOwnership()
 	)
 end
 
+--- Handles a 409 from Base: drops the session and probes ownership when
+--- the radio still owns playback, otherwise abandons the claim.
 function Client:_sessionLost()
 	self:_log("warn", "session lost")
 	self:_invalidateSession()
@@ -607,6 +757,11 @@ function Client:_sessionLost()
 	end
 end
 
+--- Publishes the current snapshot for the active session.
+---
+--- On success records the revision and calls onPublished once per station
+--- generation. A 409 means the session was lost; other 4xx (except 408 and
+--- 429) mark the revision as handled; other failures retry.
 function Client:_update()
 	local snapshot = self:_snapshot()
 	if not snapshot or not self.sessionId then
@@ -697,6 +852,9 @@ function Client:_update()
 	)
 end
 
+--- Sends a heartbeat to keep the session alive, then syncs.
+---
+--- A 409 is treated as a lost session; other failures retry.
 function Client:_heartbeat()
 	local token = self.sessionId
 	self:_send(
@@ -725,6 +883,9 @@ function Client:_heartbeat()
 	)
 end
 
+--- Releases the Now Playing session, if one is held.
+---
+--- Success or 409 clears the session; other failures retry.
 function Client:_release()
 	local token = self.sessionId
 	if not token then
@@ -760,6 +921,9 @@ function Client:_release()
 	)
 end
 
+--- Performs the next pending API step: claim, update or release.
+---
+--- Does nothing while a request is in flight; cancels a pending retry.
 function Client:_sync()
 	if self.inFlight then
 		return
@@ -778,6 +942,15 @@ function Client:_sync()
 	end
 end
 
+--- Activates a station and claims or updates Now Playing.
+---
+--- Ignores activations older than the current generation. Resets the
+--- track artwork, keeps metadata only for the same station and sets the
+--- state to buffering.
+---
+---@param station table|nil Station being played.
+---@param stationGeneration integer|nil Playback generation (defaults to
+---  the next generation).
 function Client:activate(station, stationGeneration)
 	if not station then
 		return
@@ -818,6 +991,12 @@ function Client:activate(station, stationGeneration)
 	self:_sync()
 end
 
+--- Replaces the current station record when its identity changed.
+---
+--- Clears ICY metadata on change. Stale generations are ignored.
+---
+---@param station table|nil Updated station record.
+---@param stationGeneration integer|nil Generation the update belongs to.
 function Client:updateStation(station, stationGeneration)
 	if not station then
 		return
@@ -840,6 +1019,15 @@ function Client:updateStation(station, stationGeneration)
 	end
 end
 
+--- Maps a StreamPlayer state to a Now Playing state and publishes it.
+---
+--- Refreshes the station record (bumping on observed audio changes).
+--- "stopped", or "error" for an episode, ends the claim and requests a
+--- release. Stale generations are ignored.
+---
+---@param state string StreamPlayer state (e.g. "PLAYING") or API state.
+---@param station table|nil Station the state refers to.
+---@param stationGeneration integer|nil Generation the state belongs to.
 function Client:updateState(state, station, stationGeneration)
 	stationGeneration = tonumber(stationGeneration) or self.stationGeneration
 	if stationGeneration ~= self.stationGeneration then
@@ -894,6 +1082,14 @@ function Client:updateState(state, station, stationGeneration)
 	self:_sync()
 end
 
+--- Publishes the playback position of the current podcast episode.
+---
+--- Ignored for live stations, other stations, stale generations and
+--- invalid positions.
+---
+---@param position number Position in milliseconds.
+---@param station table|nil Station the position refers to.
+---@param stationGeneration integer Generation the position belongs to.
 function Client:updatePosition(position, station, stationGeneration)
 	if
 		stationGeneration ~= self.stationGeneration
@@ -911,6 +1107,14 @@ function Client:updatePosition(position, station, stationGeneration)
 	self:_sync()
 end
 
+--- Publishes a new ICY StreamTitle for the current station.
+---
+--- Clears timed metadata and track artwork when the title changes. Stale
+--- generations and other stations are ignored.
+---
+---@param streamTitle string|nil Raw StreamTitle; blank clears metadata.
+---@param station table|nil Station the metadata refers to.
+---@param stationGeneration integer|nil Generation the metadata belongs to.
 function Client:updateMetadata(streamTitle, station, stationGeneration)
 	stationGeneration = tonumber(stationGeneration) or self.stationGeneration
 	if
@@ -952,6 +1156,17 @@ end
 
 -- Structured HLS updates bypass ICY's display-string splitting and external
 -- artwork lookup. Timestamp-only tags never reach this path.
+--- Applies a structured HLS metadata event (title, artist, album, artwork).
+---
+--- Missing fields keep their previous values; a track change clears the
+--- track artwork and an unspecified album.
+---
+---@param event table HLS event with optional title, artist, album and
+---  artwork_url.
+---@param station table Station the event belongs to.
+---@param stationGeneration integer Generation the event belongs to.
+---@return boolean accepted False when the event is stale or for another
+---  station.
 function Client:updateTimedMetadata(event, station, stationGeneration)
 	if
 		stationGeneration ~= self.stationGeneration
@@ -1006,6 +1221,13 @@ function Client:updateTimedMetadata(event, station, stationGeneration)
 	return true
 end
 
+--- Sets the station logo URL published to Now Playing.
+---
+---@param url string|nil Logo URL, validated with UrlTransport.artworkUrl.
+---@param station table|nil Station the logo belongs to.
+---@param stationGeneration integer|nil Generation the logo belongs to.
+---@return boolean set True when a valid logo URL is now published; false
+---  when stale or the URL is invalid (which clears the logo).
 function Client:updateStationArtwork(url, station, stationGeneration)
 	stationGeneration = tonumber(stationGeneration) or self.stationGeneration
 	if
@@ -1032,6 +1254,16 @@ function Client:updateStationArtwork(url, station, stationGeneration)
 	return value ~= nil
 end
 
+--- Sets the cover art for the current ICY track.
+---
+--- Ignored when stale, for another station or when the StreamTitle no
+--- longer matches the current metadata.
+---
+---@param url string Artwork URL, validated with UrlTransport.artworkUrl.
+---@param station table|nil Station the artwork belongs to.
+---@param stationGeneration integer|nil Generation the artwork belongs to.
+---@param streamTitle string|nil StreamTitle the artwork was looked up for.
+---@return boolean accepted True when the artwork is (now) published.
 function Client:updateTrackArtwork(url, station, stationGeneration, streamTitle)
 	stationGeneration = tonumber(stationGeneration) or self.stationGeneration
 	local metadata = trim(streamTitle)
@@ -1070,6 +1302,7 @@ function Client:updateTrackArtwork(url, station, stationGeneration, streamTitle)
 	return true
 end
 
+--- Ends the radio's claim: publishes "stopped" and releases the session.
 function Client:release()
 	self.activeIntent = false
 	self.releaseRequested = true
@@ -1080,6 +1313,7 @@ function Client:release()
 	self:_sync()
 end
 
+--- Releases the session and stops the retry and heartbeat timers.
 function Client:shutdown()
 	self:release()
 	self:_stopTimer("retryTimer")
@@ -1087,6 +1321,10 @@ function Client:shutdown()
 end
 
 -- Test/support exports; no session token is exposed.
+--- Returns a token-free summary of the client's state for tests/support.
+---
+---@return table status activeIntent, hasSession, generation (session),
+---  stationGeneration, state and revision.
 function Client:status()
 	return {
 		activeIntent = self.activeIntent == true,
@@ -1098,9 +1336,17 @@ function Client:status()
 	}
 end
 
+--- Maps a StreamPlayer state name to its Now Playing API state.
+---
+---@param state string StreamPlayer state (e.g. "CONNECTING").
+---@return string|nil state API state, or nil for unknown states.
 function mapState(state)
 	return STATE_MAP[state]
 end
+--- Exposes the Now Playing station id derivation (for tests).
+---
+---@param station table|nil Station record.
+---@return string id Bounded station id.
 function stationId(station)
 	return safeStationId(station)
 end

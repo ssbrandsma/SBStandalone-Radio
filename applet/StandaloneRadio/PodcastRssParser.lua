@@ -35,6 +35,14 @@ local fields = {
 	["itunes:episode"] = true,
 }
 local ranks = { mp3 = 1, aac = 2, ["aac+"] = 2, aac_mp4 = 3, ogg = 4, flac = 5 }
+--- Converts feed text to a single-line plain string within a byte limit.
+---
+--- Strips HTML tags and control characters, collapses whitespace, trims,
+--- truncates to the limit and drops a trailing incomplete UTF-8 sequence.
+---
+---@param s any Raw text; nil becomes "".
+---@param limit integer|nil Maximum length in bytes (default 1024).
+---@return string text Cleaned text.
 local function text(s, limit)
 	s = tostring(s or "")
 		:gsub("<[^>]*>", " ")
@@ -57,6 +65,13 @@ local function text(s, limit)
 	return s
 end
 local names, nameCount = {}, 0
+--- Maps an Expat namespaced tag ("uri|local") to a short lower-case name.
+---
+--- iTunes and Dublin Core namespaces become "itunes:" and "dc:" prefixes;
+--- other namespaces are dropped. Up to 64 results are memoised.
+---
+---@param tag string Tag name as reported by Expat with "|" separator.
+---@return string name Normalised element name.
 local function name(tag)
 	local cached = names[tag]
 	if cached then
@@ -79,6 +94,13 @@ local function name(tag)
 	end
 	return value
 end
+--- Resolves a feed URL against a base and accepts only plain http(s) URLs.
+---
+---@param base string Base URL used for relative references.
+---@param value any URL from the feed; must be a non-empty string of at most
+--- 4096 bytes without whitespace or control characters.
+---@return string|nil url Absolute URL, or nil when unusable (no host/path,
+--- fragment or backslash).
 local function remote(base, value)
 	if
 		type(value) ~= "string"
@@ -94,6 +116,12 @@ local function remote(base, value)
 	end
 	return u
 end
+--- Parses an itunes:duration value into milliseconds.
+---
+--- Accepts "H:MM:SS", "M:SS" or plain seconds, up to 31 days.
+---
+---@param value string|nil Duration text.
+---@return integer|nil ms Duration in milliseconds, or nil when invalid.
 function M.duration(value)
 	if not value then
 		return nil
@@ -139,6 +167,13 @@ local zones = {
 	PST = -8,
 	PDT = -7,
 }
+--- Parses an RFC 822 pubDate into a Unix timestamp.
+---
+--- Supports optional seconds, 2-digit years, GMT/UTC/UT, US named zones and
+--- numeric +HHMM offsets; rejects years outside 1970-2200 and invalid days.
+---
+---@param value any Date text.
+---@return integer|nil timestamp Seconds since the epoch (UTC), or nil.
 function M.date(value)
 	-- RFC 822 allows optional seconds and 2-digit years.
 	local d, mon, y, h, m, s, zone = tostring(value or ""):match(
@@ -201,6 +236,11 @@ function M.date(value)
 		- 719468
 	return epoch * 86400 + h * 3600 + m * 60 + s - offset
 end
+--- Orders episodes newest first; undated ones follow in feed order.
+---
+---@param a table Episode with optional timestamp and an order index.
+---@param b table Episode to compare against.
+---@return boolean newer True when a sorts before b.
 local function newer(a, b)
 	if a.timestamp and b.timestamp then
 		return a.timestamp > b.timestamp
@@ -212,6 +252,9 @@ local function newer(a, b)
 	end
 	return a.order < b.order
 end
+--- Closes the Expat parser and releases all buffered parsing state.
+---
+--- Safe to call repeatedly; errors from the parser close are ignored.
 function Reader:close()
 	local p = self.parser
 	self.parser = nil
@@ -228,6 +271,11 @@ function Reader:close()
 	self.episodes = nil
 	self.channel = nil
 end
+--- Finalises the current item and keeps it if among the newest episodes.
+---
+--- Items without a playable enclosure are counted as skipped. Fields are
+--- cleaned, duplicates (same url and guid) are dropped, and the episode list
+--- is kept sorted newest first and capped at maxEpisodes.
 function Reader:_retain()
 	local e = self.item
 	if not e.url then
@@ -271,6 +319,15 @@ function Reader:_retain()
 		table.remove(self.episodes)
 	end
 end
+--- Creates an incremental OPML/RSS directory reader.
+---
+--- RSS is parsed with SAX callbacks that keep only channel fields and the
+--- newest episodes; OPML bodies are buffered (up to OPML_BYTES) and handed to
+--- OpmlParser on finish. Callbacks raise errors to abort unsafe documents.
+---
+---@param options table|nil Optional maxBytes and maxEpisodes, each capped at
+--- the module defaults.
+---@return table reader Reader with write, finish and close methods.
 function M.new(options)
 	options = options or {}
 	local self = setmetatable({
@@ -292,14 +349,27 @@ function M.new(options)
 			M.MAX_EPISODES
 		),
 	}, Reader)
+	--- Records an error message on the reader and aborts parsing by raising it.
+	---
+	---@param message string Error to report from write or finish.
 	local function reject(message)
 		self.error = message
 		error(message)
 	end
 	local callbacks = {}
+	--- Rejects any external entity reference in the document.
 	callbacks.ExternalEntityRef = function()
 		reject("Directory external entities are not supported")
 	end
+	--- SAX start handler: validates the root and limits, and starts captures.
+	---
+	--- Detects rss/opml roots (Atom is refused), enforces depth 32 and node
+	--- limits, tracks items, picks the best-ranked supported enclosure, records
+	--- itunes:image and starts capturing text for interesting fields.
+	---
+	---@param _ table Expat parser (unused).
+	---@param tag string Namespaced element name.
+	---@param attrs table Element attributes.
 	callbacks.StartElement = function(_, tag, attrs)
 		local key = name(tag)
 		self.depth = self.depth + 1
@@ -390,12 +460,20 @@ function M.new(options)
 			}
 		end
 	end
+	--- SAX text handler: appends to the active capture up to its byte limit.
+	---
+	---@param _ table Expat parser (unused).
+	---@param value string Character data chunk.
 	callbacks.CharacterData = function(_, value)
 		local c = self.capture
 		if c and #c.value < c.max then
 			c.value = c.value .. value:sub(1, c.max - #c.value)
 		end
 	end
+	--- SAX end handler: stores captured text and retains finished items.
+	---
+	---@param _ table Expat parser (unused).
+	---@param tag string Namespaced element name.
 	callbacks.EndElement = function(_, tag)
 		local key = name(tag)
 		local c = self.capture
@@ -416,6 +494,14 @@ end
 -- Bound unfinished XML tokens before Expat allocates a large attribute table.
 -- Text is streamed; individual tags, comments, PIs and CDATA blocks cap at 64 KiB.
 local openings = { ["<!--"] = "-->", ["<![CDATA["] = "]]>", ["<?"] = "?>" }
+--- Tracks XML lexical state across chunks to bound unfinished tokens.
+---
+--- Runs of text, tags, comments, PIs and CDATA sections are each limited to
+--- 64 KiB so Expat never buffers an oversized token.
+---
+---@param chunk string Next chunk of the response body.
+---@return true|nil ok True when within limits, nil when a token is too
+--- large.
 function Reader:_guard(chunk)
 	local at = 1
 	while at <= #chunk do
@@ -493,6 +579,12 @@ function Reader:_guard(chunk)
 	end
 	return true
 end
+--- Finds the name of the root element at the start of a document.
+---
+--- Skips a UTF-8 BOM, whitespace, processing instructions and comments.
+---
+---@param prefix string Beginning of the document received so far.
+---@return string|nil name Root tag, or nil when more data is needed.
 local function rootName(prefix)
 	local rest = prefix:gsub("^" .. string.char(239, 187, 191), "")
 	while true do
@@ -514,6 +606,15 @@ local function rootName(prefix)
 		rest = rest:sub(ending + 2)
 	end
 end
+--- Feeds a chunk of the response body to the reader.
+---
+--- Rejects DTDs, entities, NUL bytes and oversized tokens or bodies, detects
+--- OPML versus RSS from the root element and either buffers (OPML) or parses
+--- (RSS) the data. The reader is closed on any error.
+---
+---@param chunk string Response body chunk.
+---@return true|nil ok True when the chunk was accepted.
+---@return string|nil err Reason the document was rejected.
 function Reader:write(chunk)
 	if not self.parser then
 		return nil, "Directory parser is closed"
@@ -580,6 +681,15 @@ function Reader:write(chunk)
 	end
 	return true
 end
+--- Completes parsing and returns the directory.
+---
+--- OPML bodies are parsed with OpmlParser. RSS feeds yield a directory of
+--- episode entries with URLs resolved against base and channel defaults
+--- (image, author, language, homepage) applied. Always closes the reader.
+---
+---@param base string URL of the feed, used to resolve relative links.
+---@return table|nil directory Directory table (format "rss" for podcasts).
+---@return string|nil err Error when the document is incomplete or invalid.
 function Reader:finish(base)
 	if not self.parser then
 		return nil, "Directory parser is closed"

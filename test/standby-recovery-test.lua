@@ -3,6 +3,12 @@ local path = standby_source_path or "applet/StandaloneRadio/StreamPlayer.lua"
 local f = assert(io.open(path))
 local source = f:read("*a")
 f:close()
+--- Extracts the source text of one StreamPlayer method.
+---
+--- Slices from `function StreamPlayer:<name>(` to the next top-level
+--- StreamPlayer method (or end of file); asserts that the method exists.
+---@param name string Method whose source to extract.
+---@return string source Lua source of the method definition.
 local function method(name)
 	local first = assert(
 		source:find("function StreamPlayer:" .. name .. "(", 1, true),
@@ -15,6 +21,10 @@ local power = "on"
 local wake, resume, stops, begins = 0, 0, 0, 0
 local timers = {}
 jiveMain = {
+	--- Fake jiveMain:getSoftPowerState driven by the test's `power` value.
+	---
+	--- Raises an error when `power` is "error" to simulate a failed read.
+	---@return string state "on" or "off".
 	getSoftPowerState = function()
 		if power == "error" then
 			error("power unavailable")
@@ -23,23 +33,35 @@ jiveMain = {
 	end,
 }
 Framework = {
+	--- Fake Framework.wakeup that counts keepalive wakeups in `wake`.
 	wakeup = function()
 		wake = wake + 1
 	end,
 }
 decode = {
+	--- Fake decode.status reporting an underrun with buffered data.
+	---@return table status Decoder status table.
 	status = function()
 		return { audioState = 2, decodeFull = 4096, bytesReceivedL = 200 }
 	end,
+	--- Fake decode.resumeAudio that counts calls in `resume`.
 	resumeAudio = function()
 		resume = resume + 1
 	end,
 }
+--- Fake Jive Timer constructor that records each timer in `timers`.
+---@param delay number Interval in milliseconds (unused).
+---@param callback function Timer callback, kept so tests can fire it.
+---@param once boolean|nil One-shot flag (unused).
+---@return table timer Fake timer whose stop sets `stopped`.
 Timer = function(delay, callback, once)
 	local t = {
 		callback = callback,
 		stopped = false,
+		--- No-op fake Timer:start.
 		start = function() end,
+		--- Fake Timer:stop that marks the timer as stopped.
+		---@param self table Fake timer.
 		stop = function(self)
 			self.stopped = true
 		end,
@@ -65,6 +87,11 @@ for _, name in ipairs({
 end
 assert(load(code))()
 local station = { id = "valid-station" }
+--- Creates a StreamPlayer instance in the playing, owning state.
+---
+--- Uses the extracted real methods via __index and fakes for helpers that
+--- are not under test; stops and begins are counted globally.
+---@return table player Fresh player playing `station`.
 local function player()
 	return setmetatable({
 		generation = 1,
@@ -78,14 +105,20 @@ local function player()
 		watchdogStalls = 1,
 		log = { info = function() end, warn = function() end },
 		callbacks = {},
+		--- Fake _resetWatchdog that clears the stall counter.
+		---@param self table Player under test.
 		_resetWatchdog = function(self)
 			self.watchdogStalls = 0
 		end,
+		--- No-op stub for resetting the audio recovery state.
 		_resetAudioRecovery = function() end,
+		--- No-op stub for state notifications.
 		_notifyState = function() end,
+		--- Fake _stopPlayback that counts calls in `stops`.
 		_stopPlayback = function()
 			stops = stops + 1
 		end,
+		--- Fake _begin that counts stream starts in `begins`.
 		_begin = function()
 			begins = begins + 1
 		end,

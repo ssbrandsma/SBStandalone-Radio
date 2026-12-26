@@ -7,6 +7,12 @@ local Navigation = {}
 Navigation.__index = Navigation
 local RETRY_DELAYS = { 50, 250, 500, 1000, 2000 }
 
+--- Creates a navigator that opens the stock Now Playing screen.
+---
+---@param options table Dependencies: `appletManager`, `framework`,
+---  `timerFactory(delay, fn, once)`, `transition`, optional `log` and
+---  optional `getGeneration()` returning the current playback generation.
+---@return table navigation New Navigation instance with no pending request.
 function new(options)
 	return setmetatable({
 		appletManager = options.appletManager,
@@ -18,6 +24,7 @@ function new(options)
 	}, Navigation)
 end
 
+--- Stops and forgets the pending retry timer, if any.
 function Navigation:_cancelTimer()
 	local timer = self.timer
 	self.timer = nil
@@ -26,11 +33,23 @@ function Navigation:_cancelTimer()
 	end
 end
 
+--- Checks whether a request generation is still the one to act on.
+---
+---@param generation any Generation captured when the request was made.
+---@return boolean current True when it matches the latest request and, if
+---  `getGeneration` was supplied, the player's current generation.
 function Navigation:_current(generation)
 	return self.generation == generation
 		and (not self.getGeneration or self.getGeneration() == generation)
 end
 
+--- Schedules a navigation attempt after the delay for that attempt number.
+---
+--- Replaces any pending timer. Gives up (logging a warning) once the
+--- retry delays (50 ms to 2 s) are exhausted or the generation is stale.
+---
+---@param generation any Generation the attempt belongs to.
+---@param attempt integer 1-based attempt index into the retry delays.
 function Navigation:_schedule(generation, attempt)
 	if not self:_current(generation) then
 		return
@@ -50,6 +69,14 @@ function Navigation:_schedule(generation, attempt)
 	self.timer:start()
 end
 
+--- Tries to show the stock Now Playing window for the current player.
+---
+--- Reschedules the next attempt while the goNowPlaying service, the current
+--- player or a non-empty playlist is not yet available, or when the service
+--- call fails. Does nothing when the native window is already on top.
+---
+---@param generation any Generation the attempt belongs to.
+---@param attempt integer Attempt number used to pick the next retry delay.
 function Navigation:_open(generation, attempt)
 	if not self:_current(generation) then
 		return
@@ -106,6 +133,12 @@ function Navigation:_open(generation, attempt)
 	end
 end
 
+--- Requests navigation to Now Playing for a playback generation.
+---
+--- Supersedes any earlier request and schedules the first attempt (50 ms).
+---
+---@param generation any Playback generation; nil or false is rejected.
+---@return boolean accepted True when an attempt was scheduled.
 function Navigation:request(generation)
 	if not generation then
 		return false
@@ -115,6 +148,7 @@ function Navigation:request(generation)
 	return true
 end
 
+--- Cancels any pending request and its retry timer.
 function Navigation:shutdown()
 	self.generation = nil
 	self:_cancelTimer()

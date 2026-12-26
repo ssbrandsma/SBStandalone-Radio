@@ -1,4 +1,10 @@
 if not module then
+	--- Minimal Lua 5.2+ shim for Lua 5.1's module().
+	---
+	--- Registers (or reuses) package.loaded[name] and makes it the calling
+	--- chunk's _ENV, falling back to _G for globals, so module-style applet
+	--- files can be loaded on newer interpreters.
+	---@param name string Module name to register.
 	function module(name)
 		local target = package.loaded[name] or {}
 		package.loaded[name] = target
@@ -20,17 +26,26 @@ if not module then
 end
 
 local root = "./applet/StandaloneRadio/"
+--- Module loader that loads the real Stations module from the applet.
+---@return table Stations The real Stations module.
 package.preload["applets.StandaloneRadio.Stations"] = function()
 	assert(loadfile(root .. "Stations.lua"))("applets.StandaloneRadio.Stations")
 	return package.loaded["applets.StandaloneRadio.Stations"]
 end
+--- Module loader for a json stub whose decode always fails.
+---
+--- UserStations must use the injected decoder instead.
+---@return table json Module with a failing decode.
 package.preload.json = function()
 	return {
+		--- Fake json.decode that raises an error if it is ever called.
 		decode = function()
 			error("decoder not supplied")
 		end,
 	}
 end
+--- Module loader that loads the real UserStations module from the applet.
+---@return table UserStations The real UserStations module.
 package.preload["applets.StandaloneRadio.UserStations"] = function()
 	assert(loadfile(root .. "UserStations.lua"))(
 		"applets.StandaloneRadio.UserStations"
@@ -40,9 +55,18 @@ end
 
 local UserStations = require("applets.StandaloneRadio.UserStations")
 local documents, current = {}, "valid"
+--- Injected file reader returning the name of the current test document.
+---
+--- The "contents" are a key into `documents`, which decode() looks up.
+---@return string|nil text Current document key, or nil when missing.
+---@return string|nil err "missing" when no document is selected.
 local function readFile()
 	return current, current == nil and "missing" or nil
 end
+--- Injected decoder mapping a document key to its prepared table.
+---@param key string Document key produced by readFile.
+---@return table|nil document Prepared document; raises "invalid JSON" for
+---   documents marked false.
 local function decode(key)
 	local value = documents[key]
 	if value == false then
@@ -50,6 +74,12 @@ local function decode(key)
 	end
 	return value
 end
+--- Builds a stations.json row with test defaults.
+---@param id string Station id, also used in the default stream URL.
+---@param name string Display name.
+---@param order integer Sort order.
+---@param extra table|nil Fields that override or extend the defaults.
+---@return table row Station row (enabled, http://example.com/<id>).
 local function station(id, name, order, extra)
 	local value = {
 		id = id,
@@ -186,9 +216,19 @@ print(
 
 local open = io.open
 local mounts = { "ubi0:ubifs /mnt/storage ubifs rw 0 0" }
+--- Fake io.open that serves /proc/mounts from the `mounts` list.
+---
+--- Other paths are delegated to the real io.open.
+---@param path string File path.
+---@param ... any Remaining io.open arguments.
+---@return table|nil handle Mounts handle or the real io.open result.
+---@return string|nil err Error from the real io.open.
 io.open = function(path, ...)
 	if path == "/proc/mounts" then
 		return {
+			--- Fake file:lines iterating over the current `mounts` entries.
+			---@return fun(): string|nil iterator Yields each mount line, then
+			---   nil.
 			lines = function()
 				local index = 0
 				return function()
@@ -196,17 +236,26 @@ io.open = function(path, ...)
 					return mounts[index]
 				end
 			end,
+			--- No-op fake file:close for /proc/mounts.
 			close = function() end,
 		}
 	end
 	return open(path, ...)
 end
 local dynamic = UserStations.new({
+	--- Injected reader selecting a document by storage location.
+	---@param path string stations.json path chosen by UserStations.
+	---@return string key "valid" under /mnt/sbdata/, else "directories".
 	readFile = function(path)
 		return path:find("/mnt/sbdata/", 1, true) and "valid" or "directories"
 	end,
 	decoder = decode,
 })
+--- Reloads the dynamic loader and asserts which storage root it used.
+---
+--- Checks both the stations.json path and the uploaded-logo path for the
+--- external /mnt/sbdata or internal /mnt/storage location.
+---@param external boolean True when /mnt/sbdata storage is expected.
 local function checkStorage(external)
 	local list, err = dynamic:reload()
 	assert(not err)
@@ -250,6 +299,13 @@ mounts = { "ubi0:sbdata /mnt/sbdata ubifs rw 0 0" }
 checkStorage(true)
 mounts = {}
 checkStorage(false) -- unmounted storage returns to internal config
+--- Fake io.open for which /proc/mounts is unavailable.
+---
+--- Other paths are delegated to the real io.open.
+---@param path string File path.
+---@param ... any Remaining io.open arguments.
+---@return table|nil handle Real io.open result, nil for /proc/mounts.
+---@return string|nil err "unavailable" for /proc/mounts.
 io.open = function(path, ...)
 	if path == "/proc/mounts" then
 		return nil, "unavailable"

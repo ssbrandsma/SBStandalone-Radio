@@ -1,13 +1,19 @@
 local URL = require("socket.url")
 local fixtures, requests, timers, held = {}, {}, {}, nil
+--- Module loader for a fake jive.ui.Timer that records timers in timers.
+---@return function constructor Builds a fake Timer from (delay, callback).
 package.preload["jive.ui.Timer"] = function()
 	return function(delay, callback)
 		local timer = {
 			delay = delay,
 			callback = callback,
+			--- Marks the fake timer as running.
+			---@param self table Fake timer.
 			start = function(self)
 				self.running = true
 			end,
+			--- Marks the fake timer as stopped.
+			---@param self table Fake timer.
 			stop = function(self)
 				self.running = false
 			end,
@@ -16,6 +22,9 @@ package.preload["jive.ui.Timer"] = function()
 		return timer
 	end
 end
+--- Module loader for a fake jive.net.RequestHttp holding sink and options.
+---@return function constructor Builds a fake request from
+---   (sink, method, path, options).
 package.preload["jive.net.RequestHttp"] = function()
 	return function(sink, method, path, options)
 		return {
@@ -23,10 +32,17 @@ package.preload["jive.net.RequestHttp"] = function()
 			method = method,
 			path = path,
 			options = options,
+			--- Returns the status set by the fake socket, defaulting to 200.
+			---@param self table Fake request.
+			---@return integer status HTTP status code.
+			---@return string line Fixed status line "test".
 			t_getResponseStatus = function(self)
 				return self.status or 200, "test"
 			end,
 			-- Stock RequestHttp parses the request path with host="" defaults.
+			--- Parses the request path like stock RequestHttp (empty-host
+			--- defaults).
+			---@return table uri socket.url parse result for the path.
 			getURI = function()
 				return URL.parse(
 					path,
@@ -36,12 +52,23 @@ package.preload["jive.net.RequestHttp"] = function()
 		}
 	end
 end
+--- Module loader for a fake jive.net.SocketHttp that answers from fixtures.
+---@return function constructor Builds a fake socket.
 package.preload["jive.net.SocketHttp"] = function()
 	return function()
 		return {
+			--- Marks the fake socket as closed.
+			---@param self table Fake socket.
 			close = function(self)
 				self.closed = true
 			end,
+			--- Answers a request from fixtures keyed by the request path.
+			---
+			--- Records the request; a hold fixture is parked in held, an err
+			--- fixture calls the sink with (nil, err), otherwise headers, body
+			--- and EOF are delivered synchronously.
+			---@param self table Fake socket.
+			---@param request table Fake request to answer.
 			fetch = function(self, request)
 				requests[#requests + 1] = request
 				local fixture = assert(
@@ -70,10 +97,20 @@ package.preload["jive.net.SocketHttp"] = function()
 		}
 	end
 end
+--- Module loader for a stub Resolver; "bad.invalid" fails to resolve.
+---@return table Resolver Stub module with new.
 package.preload["applets.StandaloneRadio.Resolver"] = function()
 	return {
+		--- Creates a stub resolver instance.
+		---@return table resolver Object with a synchronous resolve method.
 		new = function()
 			return {
+				--- Resolves every host to 203.0.113.1 except "bad.invalid"
+				--- (nil).
+				---@param _ table Resolver instance (unused).
+				---@param host string Host name to resolve.
+				---@param callback fun(address: string|nil) Receives the
+				---   address.
 				resolve = function(_, host, callback)
 					callback(host == "bad.invalid" and nil or "203.0.113.1")
 				end,
@@ -81,11 +118,19 @@ package.preload["applets.StandaloneRadio.Resolver"] = function()
 		end,
 	}
 end
+--- Module loader for a stub UrlTransport that sends full URLs as paths.
+---@return table UrlTransport Stub with redact and forRequest.
 package.preload["applets.StandaloneRadio.UrlTransport"] = function()
 	return {
+		--- Identity redaction stub.
+		---@param value string Value to redact.
+		---@return string value The value unchanged.
 		redact = function(value)
 			return value
 		end,
+		--- Builds a plain HTTP request target whose path is the full URL.
+		---@param url string Absolute URL.
+		---@return table target Host, hostHeader, port 80 and path = url.
 		forRequest = function(url)
 			local p = URL.parse(url)
 			return { host = p.host, hostHeader = p.host, port = 80, path = url }
@@ -95,6 +140,9 @@ end
 local Providers = require("applets.StandaloneRadio.OpmlProviders")
 local Client = require("applets.StandaloneRadio.OpmlClient")
 local Parser = require("applets.StandaloneRadio.OpmlParser")
+--- Reads a file from test/fixtures/opml.
+---@param name string Fixture file name.
+---@return string body File contents.
 local function read(name)
 	local f = assert(io.open("test/fixtures/opml/" .. name, "rb"))
 	local body = f:read("*a")
@@ -109,6 +157,8 @@ local client = Client.new({
 })
 local clock = 100
 local oldTime = os.time
+--- Fake os.time returning the controllable clock value.
+---@return number now Current value of clock.
 os.time = function()
 	return clock
 end
