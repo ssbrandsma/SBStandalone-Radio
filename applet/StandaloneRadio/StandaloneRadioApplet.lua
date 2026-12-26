@@ -160,7 +160,6 @@ function _ensureComponents(self)
 				self:_refreshMenu()
 			end,
 			onConnected = function(station, stationGeneration)
-				self.lastStation = station
 				self.baseNowPlaying:updateStation(station, stationGeneration)
 				self:_refreshMenu()
 			end,

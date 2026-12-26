@@ -212,6 +212,15 @@ check("P-06 native redirects before Radio has ever played are left to LMS",funct
     assert(last(log.sent).opcode=="RESP" and not player.reconnectTimer and #log.states==0)
 end)
 
+check("P-08 redirects do not replace the selected station URL",function()
+    local player,_,log=fixture()
+    probes[1]={status=302,headers={Location="http://edge.test/live?token=abc"}}
+    local station={id="lb",url="http://lb.test/live"}
+    play(player,station)
+    assert(log.connects[1].header:find("token=abc",1,true))
+    assert(player:getCurrentStation().url=="http://lb.test/live","transient URL exposed as current station")
+end)
+
 check("Old stream disconnect while resolving does not schedule a restart",function()
     local player,pb,log=fixture()
     play(player,{id="old",url="http://radio.test/old"})

@@ -1146,8 +1146,10 @@ function StreamPlayer:play()
 end
 
 
+-- lastStation is the user's selection; desiredStation may be a transient
+-- redirected or playlist-resolved transport copy.
 function StreamPlayer:getCurrentStation()
-	return self.desiredStation or self.lastStation
+	return self.lastStation or self.desiredStation
 end
 
 
