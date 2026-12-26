@@ -211,11 +211,12 @@ function _showPopup(self, text, duration)
 end
 
 
-function _playStation(self, station)
+-- playlistResolved: a resolved copy keeps source/preset; never re-resolve it.
+function _playStation(self, station, playlistResolved)
 	if not station then
 		return
 	end
-	if station.source == "user" and station.preset and self.userStations then
+	if not playlistResolved and station.source == "user" and station.preset and self.userStations then
 		local current, err = self.userStations:resolve(station.id)
 		if not current then
 			log:warn("StandaloneRadio: saved user station unavailable id=", tostring(station.id),
@@ -243,7 +244,7 @@ function _playStation(self, station)
 				return
 			end
 			_logInfo("OPML playlist resolved ", UrlTransport.redact(station.url), " -> ", UrlTransport.redact(resolved.url))
-			self:_playStation(resolved)
+			self:_playStation(resolved, true)
 		end)
 		return
 	end

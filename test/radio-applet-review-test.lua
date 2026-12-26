@@ -76,6 +76,15 @@ local function check(name,run)
     if not ok then failures[#failures+1]=name end
 end
 
+check("P-01 a user playlist preset resolves once and starts",function()
+    userStation={id="u1",source="user",type="station",name="User",url="http://example.com/live.pls"}
+    applet:_playStation({id="u1",source="user",preset=1})
+    assert(#pending==1)
+    complete(1,"http://example.com/live.mp3")
+    assert(#pending==1,"resolved user station was re-resolved")
+    assert(#started==1 and started[1].url=="http://example.com/live.mp3" and started[1].preset==1)
+end)
+
 check("P-07 Stop, Pause and library handoff cancel a pending start",function()
     local station={id="t",source="tunein",provider="tunein",requiresResolution=true,url="http://example.com/resolver"}
     for _,cancel in ipairs({
