@@ -121,5 +121,23 @@ check("P-10 custom station icons are created",function()
     assert(fetched==1)
 end)
 
+check("preset saved popup keeps its default duration",function()
+    local shown
+    local saved={_ensureComponents=applet._ensureComponents,streamPlayer=applet.streamPlayer,presetStore=applet.presetStore,
+        logoCache=applet.logoCache,string=applet.string,_refreshMenu=applet._refreshMenu,_showPopup=applet._showPopup}
+    applet._ensureComponents=function() return true end
+    applet.streamPlayer={getCurrentStation=function() return {id="p",name="P",url="http://example.com/p"} end}
+    applet.presetStore={assign=function() return true end,updateLogo=function() end}
+    applet.logoCache={ensure=function() end}
+    applet.string=function() return "Saved to preset %d" end
+    applet._refreshMenu=function() end
+    applet._showPopup=function(_,text,duration) shown={text=text,duration=duration} end
+    local ok,err=pcall(applet._assignPreset,applet,3)
+    for key,value in pairs(saved) do applet[key]=value end
+    assert(ok,err)
+    assert(shown and shown.text=="Saved to preset 3",tostring(shown and shown.text))
+    assert(shown.duration==nil,"popup duration was "..tostring(shown.duration))
+end)
+
 assert(#failures==0,"failed: "..table.concat(failures,", "))
 print("Applet review regressions passed")

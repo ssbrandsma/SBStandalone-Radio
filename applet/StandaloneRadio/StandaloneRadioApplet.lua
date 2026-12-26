@@ -296,7 +296,8 @@ function _assignPreset(self, number)
 				self.presetStore:updateLogo(station)
 			end
 		end)
-		self:_showPopup(tostring(self:string("STANDALONE_RADIO_PRESET_SAVED")):gsub("%%d", tostring(number)))
+		-- Parenthesized: gsub also returns a count, which would become the duration.
+		self:_showPopup((tostring(self:string("STANDALONE_RADIO_PRESET_SAVED")):gsub("%%d", tostring(number))))
 		self:_refreshMenu()
 	end
 end
