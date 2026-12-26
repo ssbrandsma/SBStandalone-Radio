@@ -5,14 +5,15 @@ local mode, closed, held = "normal", 0, nil
 package.preload["jive.net.RequestHttp"] = function()
     return function(sink, method, path, options)
         return {sink=sink, options=options,
-            getURI=function() return {scheme="http", host="example.com", path=path} end,
+            getURI=function() return URL.parse(path, {host="", port=80, path="/", scheme="http"}) end,
             t_getResponseStatus=function() return 200, "HTTP/1.1 200 OK" end}
     end
 end
 package.preload["jive.net.SocketHttp"] = function()
     return function()
         return {close=function() closed=closed+1 end, fetch=function(_, request)
-            request.options.headersSink({["Content-Type"]="audio/x-mpegurl"})
+            request.options.headersSink({["Content-Type"]=mode == "audio" and "audio/mpeg" or "audio/x-mpegurl"})
+            if mode == "audio" then return end
             if mode == "hold" then held=request; return end
             if mode == "large-header" then
                 request.options.headersSink({["Content-Length"]="65537"})
@@ -38,7 +39,7 @@ end
 package.preload["applets.StandaloneRadio.UrlTransport"] = function()
     return {forRequest=function(url)
         local parsed = URL.parse(url)
-        return {host=parsed.host, hostHeader=parsed.host, port=80, path=parsed.path}
+        return {host=parsed.host, hostHeader=parsed.host, port=80, path=url:match("^http://[^/]+(.*)$")}
     end, redact=function(url) return url end}
 end
 assert(loadfile("applet/StandaloneRadio/OpmlClient.lua"))("RadioFeedsPlaylistTest")
@@ -65,6 +66,14 @@ client:_fetch("http://example.com/a.m3u", "*/*", 65536, 0, function() error("can
 client:cancelPlaylist()
 assert(closed == 3 and not client.playlistHttp)
 held.sink("late data"); held.sink(nil, nil)
+-- A direct audio response reports the logical URL, not RequestHttp's host-less URI.
+mode = "audio"
+calls = 0
+client:_fetch("http://example.com/live?x=1", "*/*", 65536, 0, function(body, err, mime, effectiveUrl)
+    assert(body == "" and not err and mime == "audio/mpeg" and effectiveUrl == "http://example.com/live?x=1", tostring(effectiveUrl))
+    calls = calls + 1
+end)
+assert(calls == 1)
 mode = "normal"
 
 local base = "https://example.com/list/sub/menu.m3u?token=one"

@@ -7,7 +7,8 @@ end end
 package.preload["jive.net.RequestHttp"]=function() return function(sink,method,path,options)
     return {sink=sink,method=method,path=path,options=options,
         t_getResponseStatus=function(self) return self.status or 200,"test" end,
-        getURI=function() return URL.parse(path) end}
+        -- Stock RequestHttp parses the request path with host="" defaults.
+        getURI=function() return URL.parse(path,{host="",port=80,path="/",scheme="http"}) end}
 end end
 package.preload["jive.net.SocketHttp"]=function() return function()
     return {close=function(self) self.closed=true end,fetch=function(self,request)

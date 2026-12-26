@@ -7,12 +7,15 @@ end end
 package.preload["jive.net.RequestHttp"]=function() return function(sink,method,path,options)
     return {sink=sink,method=method,path=path,options=options,
         t_getResponseStatus=function(self) return self.status or 200,"test" end,
-        getURI=function() return URL.parse(path) end}
+        -- Stock RequestHttp parses the request path with host="" defaults.
+        getURI=function() return URL.parse(path,{host="",port=80,path="/",scheme="http"}) end}
 end end
 package.preload["jive.net.SocketHttp"]=function() return function()
     return {close=function(self) self.closed=true end,fetch=function(self,request)
         requests[#requests+1]=request
-        local fixture=assert(fixtures[request.path],"unexpected URL "..request.path)
+        local rest=request.path:match("^/https/(.*)$")
+        local url=rest and "https://"..rest or "http://"..request.options.headers.Host..request.path
+        local fixture=assert(fixtures[url],"unexpected URL "..url)
         if fixture.hold then held={request=request,socket=self};return end
         request.status=fixture.status or 200
         if fixture.err then request.sink(nil,fixture.err);return end
@@ -25,7 +28,10 @@ package.preload["applets.StandaloneRadio.Resolver"]=function() return {new=funct
     callback(host=="bad.invalid" and nil or "203.0.113.1")
 end} end} end
 package.preload["applets.StandaloneRadio.UrlTransport"]=function() return {redact=function(value) return value end,
-    forRequest=function(url) local p=URL.parse(url);return {host=p.host,hostHeader=p.host,port=80,path=url} end} end
+    -- Mirror UrlTransport.forRequest: path only, HTTPS through the local sbproxy.
+    forRequest=function(url) local p=URL.parse(url)
+        if p.scheme=="https" then return {host="127.0.0.1",hostHeader="127.0.0.1:8765",port=8765,path="/https/"..url:sub(9),proxied=true} end
+        return {host=p.host,hostHeader=p.host,port=80,path=url:match("^http://[^/]+(.*)$")} end} end
 local Providers=require("applets.StandaloneRadio.OpmlProviders")
 local Client=require("applets.StandaloneRadio.OpmlClient")
 local Parser=require("applets.StandaloneRadio.OpmlParser")
@@ -94,7 +100,10 @@ timers[#timers].callback();assert(called and held.socket.closed)
 local unknown=assert(client:toStation({type="audio",url=station.url,title="Unknown"}))
 assert(unknown.codec==nil and unknown.bitrate==nil and unknown.declaredCodec==nil)
 fixtures[station.url]={mime="audio/mpeg",body=string.rep("x",70000)}
-client:resolveStation(station,function(result,error) assert(result and not error and result.url==station.url) end)
+-- Assert outside the callback: OpmlClient runs socket:fetch under pcall.
+local direct
+client:resolveStation(station,function(result,error) direct={result=result,error=error} end)
+assert(direct and direct.result and not direct.error and direct.result.url==station.url,tostring(direct and direct.error))
 assert(writes==3)
 fixtures[station.url]={hold=true}
 local baseIndex=#requests
