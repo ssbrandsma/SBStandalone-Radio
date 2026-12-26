@@ -221,6 +221,20 @@ check("P-08 redirects do not replace the selected station URL",function()
     assert(player:getCurrentStation().url=="http://lb.test/live","transient URL exposed as current station")
 end)
 
+check("P-09 redirect probe sockets are closed",function()
+    local player,_,_=fixture()
+    probes[1]={status=302,headers={Location="http://edge.test/live"}}
+    play(player,{id="lb",url="http://lb.test/live"})
+    fire(1)
+    assert(#sockets==2)
+    for _,socket in ipairs(sockets) do assert(socket.closed,"finished probe socket left open") end
+    probes[1]={hold=true}
+    player:start({id="slow",url="http://slow.test/live"})
+    player:stop()
+    fire(1)
+    assert(sockets[3].closed,"stop left the pending probe socket open")
+end)
+
 check("P-11 Play while playing keeps the stream",function()
     local player,pb,log=fixture()
     local station={id="live",url="http://radio.test/live"}

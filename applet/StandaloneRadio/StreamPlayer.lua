@@ -185,6 +185,20 @@ local function responseLocation(headers)
 end
 
 
+-- Stock SocketHttp keeps reading a HEAD body until the server closes it.
+-- Close probe sockets outside their own read task, as OpmlClient does.
+local function closeProbeSockets(sockets)
+	for _, socket in pairs(sockets or {}) do
+		local timer
+		timer = Timer(1, function()
+			timer:stop()
+			pcall(function() socket:close() end)
+		end, true)
+		timer:start()
+	end
+end
+
+
 function StreamPlayer:_startPowerKeepalive()
 	if self.powerKeepaliveTimer then
 		return
@@ -449,6 +463,7 @@ function StreamPlayer:_finishRedirectProbe(token, station, callback, failed)
 	if self.redirectProbeToken ~= token then
 		return
 	end
+	closeProbeSockets(self.redirectProbeSockets)
 	self.redirectProbeSockets = nil
 	self.redirectProbeRequests = nil
 	if failed and station and station.hls then station = nil end
@@ -603,6 +618,7 @@ function StreamPlayer:_resolveStreamRedirect(station, generation, callback)
 	if self.playlistResolver and self.playlistResolver.cancelPlaylist then self.playlistResolver:cancelPlaylist() end
 	self.redirectProbeToken = (self.redirectProbeToken or 0) + 1
 	local token = self.redirectProbeToken
+	closeProbeSockets(self.redirectProbeSockets)
 	self.redirectProbeSockets = {}
 	self.redirectProbeRequests = {}
 	self:_probeStreamRedirect(station, generation, 0, token, callback)
@@ -1090,6 +1106,7 @@ function StreamPlayer:stop(state)
     self.paused=false;self.episodeEOF=false;self.lastPosition=nil
 	if self.hlsMetadata then self.hlsMetadata:stop() end
 	if self.playlistResolver and self.playlistResolver.cancelPlaylist then self.playlistResolver:cancelPlaylist() end
+	if self.redirectProbeSockets then closeProbeSockets(self.redirectProbeSockets); self.redirectProbeSockets = nil end
 	self.ownsPlayback = false
 	self:_cancelReconnect()
 	self.pendingStation = nil
