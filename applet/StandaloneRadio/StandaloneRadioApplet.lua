@@ -126,7 +126,11 @@ function _ensureComponents(self)
 		lastStation = self.lastStation,
 		httpsProxyStatus = self.httpsProxyStatus,
 		callbacks = {
+			onCancelPending = function()
+				self:_cancelPendingPlay()
+			end,
 			onHandoff = function()
+				self:_cancelPendingPlay()
 				self.nativeNowPlaying:shutdown()
 				self.trackArtwork:reset(nil)
 				self.baseNowPlaying:release()
@@ -226,9 +230,7 @@ function _playStation(self, station)
 	end
 
     if station.type=="opml" then self:_showPopup(self:string("STANDALONE_RADIO_USER_STATION_UNAVAILABLE"));return end
-	self.playlistRequestGeneration = (self.playlistRequestGeneration or 0) + 1
-	if self.playlistClient and self.playlistClient.cancelPlaylist then self.playlistClient:cancelPlaylist() end
-    if self.radioFeeds.cancelPlaylist then self.radioFeeds:cancelPlaylist() end
+	self:_cancelPendingPlay()
 	local playlistGeneration = self.playlistRequestGeneration
 	if station.requiresResolution or (not station.hls and OpmlClient.isPlaylistUrl(station.url)) then
         local resolver=self.opmlClients and self.opmlClients[station.provider] or self.radioFeeds
@@ -257,6 +259,15 @@ function _playStation(self, station)
 	if station.source == "radiobrowser" then
 		self.radioBrowser:recordClick(station)
 	end
+end
+
+
+-- Stop, Pause and another source supersede a selection that is still
+-- resolving its playlist.
+function _cancelPendingPlay(self)
+	self.playlistRequestGeneration = (self.playlistRequestGeneration or 0) + 1
+	if self.playlistClient and self.playlistClient.cancelPlaylist then self.playlistClient:cancelPlaylist() end
+	if self.radioFeeds and self.radioFeeds.cancelPlaylist then self.radioFeeds:cancelPlaylist() end
 end
 
 
@@ -850,11 +861,13 @@ function enableStandaloneMode(self)
 	end
 
 	local function stopAction()
+		self:_cancelPendingPlay()
 		if not self.streamPlayer.ownsPlayback then return EVENT_UNUSED end
 		self.streamPlayer:stop()
 		return EVENT_CONSUME
 	end
 	table.insert(self.listenerHandles, Framework:addActionListener("pause", self, function()
+		self:_cancelPendingPlay()
 		if not self.streamPlayer.ownsPlayback then return EVENT_UNUSED end
 		self.streamPlayer:pause()
 		return EVENT_CONSUME

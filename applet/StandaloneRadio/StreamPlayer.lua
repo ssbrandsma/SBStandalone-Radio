@@ -724,6 +724,7 @@ function StreamPlayer:_installHooks(playback)
 		local address = server:getIpPort()
 		if type(address) ~= "string" or address == "" then return end
 		if address == "localhost" or (type(address) == "string" and string.match(address, "^127%.")) then return end
+		if self.callbacks.onCancelPending then self.callbacks.onCancelPending() end
 		if not self.ownsPlayback then self.resumeAfterStop = false; return end
 		self.log:info("StandaloneRadio: releasing playback for explicit library selection")
 		self:stop()

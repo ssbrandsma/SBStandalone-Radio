@@ -146,7 +146,7 @@ local applet = {
     streamPlayer={start=function(_, selected) playing[#playing+1]=selected.url end},
     string=function(_, token) return token end,
     _showPopup=function(_, text) popups[#popups+1]=text end,
-    _playStation=_playStation,
+    _playStation=_playStation,_cancelPendingPlay=_cancelPendingPlay,
 }
 applet:_playStation(station)
 applet:_playStation({url="http://example.com/new.mp3", source="user"})

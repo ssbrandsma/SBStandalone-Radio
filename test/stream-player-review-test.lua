@@ -249,6 +249,14 @@ check("P-11 Play while playing keeps the stream",function()
     assert(player:play() and player.lastStation==station and log.selected==selected+1)
 end)
 
+check("P-07 library selection cancels a pending Radio start",function()
+    local player,pb,log=fixture()
+    fire(30000)
+    local external={getIpPort=function() return "192.168.1.10",9000 end}
+    chooser._doConnectPlayer(chooser,current,external)
+    assert(log.cancelled==1,"non-owner handoff did not cancel pending selection")
+end)
+
 check("Old stream disconnect while resolving does not schedule a restart",function()
     local player,pb,log=fixture()
     play(player,{id="old",url="http://radio.test/old"})

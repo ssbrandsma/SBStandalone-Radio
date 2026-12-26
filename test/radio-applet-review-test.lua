@@ -76,6 +76,24 @@ local function check(name,run)
     if not ok then failures[#failures+1]=name end
 end
 
+check("P-07 Stop, Pause and library handoff cancel a pending start",function()
+    local station={id="t",source="tunein",provider="tunein",requiresResolution=true,url="http://example.com/resolver"}
+    for _,cancel in ipairs({
+        function() return actions.stop() end,
+        function() return actions.pause() end,
+        function() streamOptions.callbacks.onCancelPending() end,
+        function() streamOptions.callbacks.onHandoff() end}) do
+        pending,started={}, {}
+        applet:_playStation(station)
+        cancel()
+        complete(1,"http://example.com/live.mp3")
+        assert(#started==0,"cancelled selection started playback")
+    end
+    pending,started={}, {}
+    applet:_playStation(station);complete(1,"http://example.com/live.mp3")
+    assert(#started==1)
+end)
+
 check("P-08 a connected transport copy does not replace the selection",function()
     local selected={id="lb",url="http://lb.example/stream"}
     streamOptions.callbacks.onSelected(selected,1)
