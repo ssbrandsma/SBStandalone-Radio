@@ -126,6 +126,23 @@ local function check(name,run)
     if not ok then failures[#failures+1]=name end
 end
 
+check("B-04 control characters and spaces never reach the request line",function()
+    for _,url in ipairs({"http://radio.test/a b","http://radio.test/a\r\nX-Injected: 1","http://radio\r\nX-Injected.test/live",
+        "http://radio.test/a\tb"}) do
+        local player,_,log=fixture()
+        player:start({id="bad",url=url});runTasks()
+        assert(#log.connects==0,"stream connected with unsafe URL")
+        for _,request in ipairs(requests) do
+            assert(not request.path:find("[%c%s]"),"probe path carries unsafe characters")
+            assert(not tostring(request.options.headers.Host):find("[%c%s]"),"probe Host carries unsafe characters")
+        end
+        assert(last(log.states)=="FAILED" and not player.ownsPlayback)
+    end
+    local player,_,log=fixture()
+    play(player,{id="ok",url="http://radio.test/live?x=1"})
+    assert(log.connects[1].header:find("^GET /live%?x=1 HTTP/1%.0\r\nHost: radio%.test\r\n"))
+end)
+
 check("P-04 transport and DNS failures release ownership and the previous stream",function()
     for _,case in ipairs({{url="http://radio.test:8000"},{url="http://down.test/live",dns="down.test"}}) do
         local player,pb,log=fixture()

@@ -162,6 +162,10 @@ local function transportStation(station, log)
 	if station and station.hls then url = UrlTransport.hlsUrl(url) end
 	local target, err = UrlTransport.forRequest(url, log)
 	if not target then return nil, err end
+	-- The path and Host are written verbatim into the HTTP request.
+	if string.find(target.path .. target.hostHeader, "[%c%s]") then
+		return nil, "URL contains control or space characters"
+	end
 	local copy = {}
 	for key, value in pairs(station) do copy[key] = value end
 	copy.host, copy.port, copy.path = target.host, target.port, target.path
