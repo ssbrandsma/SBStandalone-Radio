@@ -13,11 +13,8 @@ end
 package.preload["applets.StandaloneRadio.Resolver"] = function()
     return {new=function() return {resolve=function(_, host, callback) callback("127.0.0.1") end} end}
 end
-package.preload["applets.StandaloneRadio.UrlTransport"] = function()
-    return {forRequest=function(url) return {host="example.com", port=80, path=url} end,
-        redact=function(url) return url end,
-        renderSvgUrl=function() return "http://127.0.0.1/rendered.png" end}
-end
+-- The real UrlTransport; the Base SVG service renders only explicit SVG requests.
+appletManager = {callService=function(_, name, url, w, h, mime) return mime and "http://127.0.0.1/rendered.png" or url end}
 package.preload["jive.net.SocketHttp"] = function()
     return function()
         return {fetch=function(_, request)
@@ -32,8 +29,8 @@ package.preload["jive.net.SocketHttp"] = function()
 end
 
 local realIO, realOS = io, os
-io = {open=function() return {write=function(_, bytes) writes[#writes+1]=bytes end, close=function() end} end}
-os = {remove=function() end}
+io = {open=function() return {write=function(self, bytes) writes[#writes+1]=bytes; return self end, close=function() return true end} end}
+os = {remove=function() end, rename=function() return true end}
 local cacheModule = assert(loadfile("applet/StandaloneRadio/LogoCache.lua"))("LogoCacheTest")
 -- Lua 5.1 module files register exports in package.loaded, not a return value.
 cacheModule = package.loaded.LogoCacheTest

@@ -24,7 +24,7 @@ end end
 package.preload["applets.StandaloneRadio.Resolver"]=function() return {new=function() return {resolve=function(_,host,callback)
     callback(host=="bad.invalid" and nil or "203.0.113.1")
 end} end} end
-package.preload["applets.StandaloneRadio.UrlTransport"]=function() return {redact=function(value) return value end,
+package.preload["applets.StandaloneRadio.UrlTransport"]=function() return {redact=function(value) return value end,publicUrl=function(value) return value end,
     forRequest=function(url) local p=URL.parse(url);return {host=p.host,hostHeader=p.host,port=80,path=url} end} end
 local Providers=require("applets.StandaloneRadio.OpmlProviders")
 local Client=require("applets.StandaloneRadio.OpmlClient")
