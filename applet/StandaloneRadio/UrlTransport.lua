@@ -69,7 +69,23 @@ end
 function UrlTransport.redact(url)
 	if type(url) ~= "string" then return tostring(url) end
 	url = string.gsub(url, "^(https?://)[^/@]+@", "%1[redacted]@")
+	-- Proxied forms carry the original authority in the path.
+	url = string.gsub(url, "^(http://127%.0%.0%.1:8765/[%w/]-https?/)[^/@]+@", "%1[redacted]@")
 	return (string.gsub(url, "([%?#]).*$", "%1[redacted]"))
+end
+
+-- URLs published to Base are readable by LAN clients: drop userinfo and the
+-- query/fragment, which commonly carry listener tokens or signatures.
+function UrlTransport.publicUrl(url)
+	if type(url) ~= "string" then return nil end
+	local scheme, authority, path = string.match(url, "^(%a[%w%+%.%-]*://)([^/%?#]*)(.*)$")
+	if not scheme then return (string.match(url, "^[^%?#]*")) end
+	authority = string.gsub(authority, "^.*@", "")
+	path = string.match(path, "^[^%?#]*")
+	if string.lower(scheme .. authority) == "http://127.0.0.1:8765" then
+		path = string.gsub(path, "^(/[%w/]-https?/)[^/@]+@", "%1")
+	end
+	return scheme .. authority .. path
 end
 
 function UrlTransport.isHttps(url)

@@ -203,7 +203,7 @@ function Client:_snapshot()
 			language = metadataText(station.language, 96),
 			genre = metadataText(station.tags or station.genre, 256),
 			logo = metadataText(self.stationArtwork, 384),
-			stream_url = metadataText(station.url, 384),
+			stream_url = metadataText(UrlTransport.publicUrl(station.url), 384),
 			audio = declaredAudio,
 		},
 		track = {

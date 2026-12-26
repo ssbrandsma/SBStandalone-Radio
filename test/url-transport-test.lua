@@ -48,3 +48,18 @@ local localHls = "http://127.0.0.1:8765/hls/https/example.com/live.m3u8"
 equal(transport.hlsUrl(localHls), localHls)
 assert(transport.hlsUrl("file:///tmp/audio") == nil)
 assert(transport.hlsUrl("https://user:secret@example.com/live.m3u8") == nil)
+
+-- Credentials never reach logs or LAN-visible Now Playing fields.
+equal(transport.redact("http://127.0.0.1:8765/https/user:pw@example.com/live"),
+	"http://127.0.0.1:8765/https/[redacted]@example.com/live")
+equal(transport.redact("http://127.0.0.1:8765/hls/https/user:pw@example.com/x?token=1"),
+	"http://127.0.0.1:8765/hls/https/[redacted]@example.com/x?[redacted]")
+equal(transport.redact("https://user:pw@example.com/live"), "https://[redacted]@example.com/live")
+equal(transport.publicUrl("http://user:secret@stream.example:8000/live?listenerid=42#x"),
+	"http://stream.example:8000/live")
+equal(transport.publicUrl("https://example.org/episode.mp3?token=a%2Fb"), "https://example.org/episode.mp3")
+equal(transport.publicUrl("http://127.0.0.1:8765/https/user:pw@example.com/live"),
+	"http://127.0.0.1:8765/https/example.com/live")
+equal(transport.publicUrl("http://plain.example/live"), "http://plain.example/live")
+assert(transport.publicUrl(nil) == nil)
+print("UrlTransport redaction and public URL tests passed")

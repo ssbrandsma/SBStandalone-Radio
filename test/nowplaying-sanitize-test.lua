@@ -119,3 +119,8 @@ equal(pc:_snapshot().track.content_type, nil)
 pc.station.enclosureType = "audio/mpeg"
 equal(pc:_snapshot().track.content_type, "audio/mpeg")
 print("Now Playing id and content_type bounds passed")
+
+-- stream_url is exposed to LAN clients by Base; credentials and tokens are not.
+pc.station = { id="c", name="C", url="http://user:secret@stream.example/live?token=abc" }
+equal(pc:_snapshot().station.stream_url, "http://stream.example/live")
+print("Now Playing stream_url redaction passed")
