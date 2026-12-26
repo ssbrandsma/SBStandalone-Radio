@@ -1,4 +1,5 @@
 local assert, io, ipairs, os, pairs, pcall, tostring = assert, io, ipairs, os, pairs, pcall, tostring
+local require = require
 
 local oo = require("loop.simple")
 local table = require("table")

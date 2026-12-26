@@ -116,5 +116,10 @@ check("P-08 a connected transport copy does not replace the selection",function(
     assert(applet.lastStation==selected,"resume would use the transient URL")
 end)
 
+check("P-10 custom station icons are created",function()
+    assert(applet:_customItemIcon({remoteLogo="http://example.com/logo.png"}),"require is not visible to the applet")
+    assert(fetched==1)
+end)
+
 assert(#failures==0,"failed: "..table.concat(failures,", "))
 print("Applet review regressions passed")
