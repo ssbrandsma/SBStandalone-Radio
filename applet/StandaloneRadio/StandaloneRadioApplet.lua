@@ -1,4 +1,5 @@
 local assert, io, ipairs, os, pairs, pcall, tostring = assert, io, ipairs, os, pairs, pcall, tostring
+local require = require
 
 local oo = require("loop.simple")
 local table = require("table")
@@ -105,7 +106,8 @@ function _ensureComponents(self)
 			-- stopped. Ensure the current Player is staged so it subscribes to
 			-- playerstatus before the stock Now Playing menu checks playlist size.
 			local player = appletManager:callService("getCurrentPlayer")
-			if player and player.onStage then
+			-- Stock onStage is not idempotent: each call adds Comet subscriptions.
+			if player and player.onStage and not player.isOnStage then
 				player:onStage()
 			end
             self.nativeNowPlaying:request(stationGeneration)
@@ -126,7 +128,11 @@ function _ensureComponents(self)
 		lastStation = self.lastStation,
 		httpsProxyStatus = self.httpsProxyStatus,
 		callbacks = {
+			onCancelPending = function()
+				self:_cancelPendingPlay()
+			end,
 			onHandoff = function()
+				self:_cancelPendingPlay()
 				self.nativeNowPlaying:shutdown()
 				self.trackArtwork:reset(nil)
 				self.baseNowPlaying:release()
@@ -160,7 +166,6 @@ function _ensureComponents(self)
 				self:_refreshMenu()
 			end,
 			onConnected = function(station, stationGeneration)
-				self.lastStation = station
 				self.baseNowPlaying:updateStation(station, stationGeneration)
 				self:_refreshMenu()
 			end,
@@ -208,11 +213,12 @@ function _showPopup(self, text, duration)
 end
 
 
-function _playStation(self, station)
+-- playlistResolved: a resolved copy keeps source/preset; never re-resolve it.
+function _playStation(self, station, playlistResolved)
 	if not station then
 		return
 	end
-	if station.source == "user" and station.preset and self.userStations then
+	if not playlistResolved and station.source == "user" and station.preset and self.userStations then
 		local current, err = self.userStations:resolve(station.id)
 		if not current then
 			log:warn("StandaloneRadio: saved user station unavailable id=", tostring(station.id),
@@ -227,9 +233,7 @@ function _playStation(self, station)
 	end
 
     if station.type=="opml" then self:_showPopup(self:string("STANDALONE_RADIO_USER_STATION_UNAVAILABLE"));return end
-	self.playlistRequestGeneration = (self.playlistRequestGeneration or 0) + 1
-	if self.playlistClient and self.playlistClient.cancelPlaylist then self.playlistClient:cancelPlaylist() end
-    if self.radioFeeds.cancelPlaylist then self.radioFeeds:cancelPlaylist() end
+	self:_cancelPendingPlay()
 	local playlistGeneration = self.playlistRequestGeneration
 	if station.requiresResolution or (not station.hls and OpmlClient.isPlaylistUrl(station.url)) then
         local resolver=self.opmlClients and self.opmlClients[station.provider] or self.radioFeeds
@@ -242,7 +246,7 @@ function _playStation(self, station)
 				return
 			end
 			_logInfo("OPML playlist resolved ", UrlTransport.redact(station.url), " -> ", UrlTransport.redact(resolved.url))
-			self:_playStation(resolved)
+			self:_playStation(resolved, true)
 		end)
 		return
 	end
@@ -258,6 +262,15 @@ function _playStation(self, station)
 	if station.source == "radiobrowser" then
 		self.radioBrowser:recordClick(station)
 	end
+end
+
+
+-- Stop, Pause and another source supersede a selection that is still
+-- resolving its playlist.
+function _cancelPendingPlay(self)
+	self.playlistRequestGeneration = (self.playlistRequestGeneration or 0) + 1
+	if self.playlistClient and self.playlistClient.cancelPlaylist then self.playlistClient:cancelPlaylist() end
+	if self.radioFeeds and self.radioFeeds.cancelPlaylist then self.radioFeeds:cancelPlaylist() end
 end
 
 
@@ -283,7 +296,8 @@ function _assignPreset(self, number)
 				self.presetStore:updateLogo(station)
 			end
 		end)
-		self:_showPopup(tostring(self:string("STANDALONE_RADIO_PRESET_SAVED")):gsub("%%d", tostring(number)))
+		-- Parenthesized: gsub also returns a count, which would become the duration.
+		self:_showPopup((tostring(self:string("STANDALONE_RADIO_PRESET_SAVED")):gsub("%%d", tostring(number))))
 		self:_refreshMenu()
 	end
 end
@@ -851,11 +865,13 @@ function enableStandaloneMode(self)
 	end
 
 	local function stopAction()
+		self:_cancelPendingPlay()
 		if not self.streamPlayer.ownsPlayback then return EVENT_UNUSED end
 		self.streamPlayer:stop()
 		return EVENT_CONSUME
 	end
 	table.insert(self.listenerHandles, Framework:addActionListener("pause", self, function()
+		self:_cancelPendingPlay()
 		if not self.streamPlayer.ownsPlayback then return EVENT_UNUSED end
 		self.streamPlayer:pause()
 		return EVENT_CONSUME

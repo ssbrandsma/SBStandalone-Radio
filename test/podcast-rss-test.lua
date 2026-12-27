@@ -17,6 +17,12 @@ assert(result.children[3].codec=="aac_mp4" and result.skipped==1)
 assert(Parser.date("Thu, 01 Jan 1970 00:00:00 GMT")==0)
 assert(Parser.date("Thu, 01 Jan 1970 02:00:00 +0200")==0)
 assert(not Parser.date("Tue, 30 Feb 2026 00:00:00 GMT"))
+-- RFC 822 named zones, optional seconds and 2-digit years.
+assert(Parser.date("Thu, 01 Jan 1970 00:00:00 PST")==8*3600 and Parser.date("Thu, 01 Jan 1970 00:00:00 EDT")==4*3600)
+assert(Parser.date("Thu, 01 Jan 1970 00:00:00 Z")==0 and Parser.date("Thu, 01 Jan 1970 00:01 GMT")==60)
+assert(Parser.date("Thu, 01 Jan 70 00:00:00 GMT")==0 and Parser.date("Sat, 01 Jan 00 00:00:00 GMT")==946684800)
+assert(not Parser.date("Thu, 01 Jan 1970 00:00:0 GMT") and not Parser.date("Thu, 01 Jan 197 00:00:00 GMT"))
+assert(not Parser.date("Thu, 01 Jan 1970 00:00:00 XYZ"))
 assert(Parser.duration("03:12")==192000 and Parser.duration("123")==123000 and not Parser.duration("bad"))
 for _,xml in ipairs({'<rss><channel><item></channel></rss>','<rss><channel>','<rss/>','<feed/>',
  '<!DOCTYPE rss [<!ENTITY secret SYSTEM "file:///etc/passwd">]><rss><channel>&secret;</channel></rss>',

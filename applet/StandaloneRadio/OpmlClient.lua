@@ -27,9 +27,9 @@ local MAX_PLAYLISTS = 5
 
 
 local function parseUrl(url)
-	local scheme, host, port, path = string.match(tostring(url or ""), "^(https?)://([^/:]+):?(%d*)(/.*)$")
+	local normalized, scheme, host, port, path = Stations.splitUrl(tostring(url or ""))
 	if not host then return nil, "OPML requires an HTTP or HTTPS URL" end
-	return { scheme = scheme, host = host, port = tonumber(port) or (scheme == "https" and 443 or 80), path = path, url = url }
+	return { scheme = scheme, host = host, port = tonumber(port) or (scheme == "https" and 443 or 80), path = path, url = normalized }
 end
 
 local function header(headers, wanted)
@@ -40,9 +40,8 @@ end
 
 local function absoluteUrl(base, location)
 	if type(location) ~= "string" or location == "" then return nil end
-	local resolved = URL.absolute(base, location)
-	if not parseUrl(resolved) then return nil end
-	return resolved
+	local parsed = parseUrl(URL.absolute(base, location))
+	return parsed and parsed.url
 end
 
 local function usablePlaylistUrl(base, location)
@@ -114,6 +113,7 @@ function OpmlClient:searchUrl()
 end
 
 function OpmlClient:_fetch(url, accept, maxBytes, redirects, callback, visited, parent, consumerFactory)
+    local normalized=parseUrl(url);if normalized then url=normalized.url end -- http://host -> http://host/
     visited=visited or {}
     if visited[url] then callback(nil,"OPML redirect loop");return function() end end
     visited[url]=true
@@ -235,11 +235,8 @@ function OpmlClient:_fetch(url, accept, maxBytes, redirects, callback, visited, 
 			end
 			if not status or status < 200 or status >= 300 then callback(nil, "OPML HTTP " .. tostring(status or statusLine)); return end
 			if #body > maxBytes then callback(nil, "OPML response is too large"); return end
+			-- RequestHttp only receives the path, so getURI() never has a host.
 			local effectiveUrl = url
-			if not parsed.proxied and request.getURI then
-				local candidate = URL.build(request:getURI())
-				if parseUrl(candidate) then effectiveUrl = candidate end
-			end
             if consumerFactory then
                 if not consumer then
                     local ok,value=pcall(consumerFactory)
@@ -259,9 +256,7 @@ function OpmlClient:_fetch(url, accept, maxBytes, redirects, callback, visited, 
 				local status=request:t_getResponseStatus()
 				if playlist and status==200 and not mime:find("url",1,true) and (mime:match("^audio/mpeg") or mime:match("^audio/aac") or mime:match("^audio/ogg") or mime:match("^audio/flac")) then
 					completed=true
-					local effective=url
-					if not parsed.proxied and request.getURI then effective=URL.build(request:getURI()) end
-					callback("",nil,mime,effective)
+					callback("",nil,mime,url)
 					if socket and socket.close then
 						if timerAvailable then
 							socket._opmlCloseTimer=Timer(1,function() socket._opmlCloseTimer=nil;socket:close() end,true)
@@ -497,7 +492,7 @@ function OpmlClient:resolveStation(station, callback, force)
             if finished or generation~=self.playlistGeneration then return end
             if err then done(nil,err);return end
             local candidates,parseErr
-            if body=="" and tostring(contentType):match("^audio/") then candidates={{url=effectiveUrl or current}}
+            if body=="" and tostring(contentType):match("^audio/") then candidates={{url=effectiveUrl or current,direct=true}}
             else candidates,parseErr=streamCandidates(effectiveUrl or current,body,contentType) end
             if not candidates then done(nil,parseErr);return end
             local index=0
@@ -505,8 +500,9 @@ function OpmlClient:resolveStation(station, callback, force)
                 index=index+1
                 local candidate=candidates[index]
                 if not candidate then done(nil,lastError or "No supported stream candidate");return end
-                local nested=candidate.resolver or (not candidate.hls and isPlaylistUrl(candidate.url))
-                    or (self.provider and self.provider.isResolver and self.provider.isResolver(candidate.url))
+                -- A response already identified as audio is never fetched again as a playlist.
+                local nested=not candidate.direct and (candidate.resolver or (not candidate.hls and isPlaylistUrl(candidate.url))
+                    or (self.provider and self.provider.isResolver and self.provider.isResolver(candidate.url)))
                 if nested then
                     resolve(candidate.url,depth+1,function(result,error)
                         if result then done(result) else nextCandidate(error) end

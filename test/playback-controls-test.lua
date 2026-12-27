@@ -26,7 +26,7 @@ local registration=assert(source:find("function enableStandaloneMode(self)",1,tr
 assert(loadstring(source:sub(registration)))()
 local stream={ownsPlayback=false}
 for _,name in ipairs({"play","pause","stop"}) do stream[name]=function() calls[name]=(calls[name] or 0)+1;return true end end
-local applet={streamPlayer=stream,_ensureComponents=function() return true end}
+local applet={streamPlayer=stream,_ensureComponents=function() return true end,_cancelPendingPlay=function() end}
 enableStandaloneMode(applet)
 for _,name in ipairs({"play","pause","stop"}) do
     assert(actions[name]()==EVENT_UNUSED and not calls[name],name)

@@ -1,5 +1,6 @@
 local next = next
 local pcall, setmetatable, tonumber, tostring, type = pcall, setmetatable, tonumber, tostring, type
+local math = require("math")
 local string = require("string")
 
 local okHttp, RequestHttp = pcall(require, "jive.net.RequestHttp")
@@ -31,14 +32,71 @@ local function trim(value)
 	return tostring(value or ""):gsub("^%s*(.-)%s*$", "%1")
 end
 
+-- CP1252 assignments for 0x80-0x9F; legacy ICY titles use them for quotes/dashes.
+local CP1252 = { [128]=8364, [130]=8218, [131]=402, [132]=8222, [133]=8230, [134]=8224, [135]=8225,
+	[136]=710, [137]=8240, [138]=352, [139]=8249, [140]=338, [142]=381, [145]=8216, [146]=8217,
+	[147]=8220, [148]=8221, [149]=8226, [150]=8211, [151]=8212, [152]=732, [153]=8482, [154]=353,
+	[155]=8250, [156]=339, [158]=382, [159]=376 }
+
+local function validUtf8(value)
+	local index = 1
+	while index <= #value do
+		local byte, count = string.byte(value, index), 0
+		if byte >= 194 and byte <= 223 then count = 1
+		elseif byte >= 224 and byte <= 239 then count = 2
+		elseif byte >= 240 and byte <= 244 then count = 3
+		elseif byte >= 128 then return false end
+		local second = string.byte(value, index + 1)
+		if second and ((byte == 224 and second < 160) or (byte == 237 and second >= 160)
+			or (byte == 240 and second < 144) or (byte == 244 and second >= 144)) then return false end
+		for offset = 1, count do
+			local continuation = string.byte(value, index + offset)
+			if not continuation or continuation < 128 or continuation > 191 then return false end
+		end
+		index = index + count + 1
+	end
+	return true
+end
+
+local function utf8Char(code)
+	if code < 2048 then return string.char(192 + math.floor(code / 64), 128 + code % 64) end
+	return string.char(224 + math.floor(code / 4096), 128 + math.floor(code / 64) % 64, 128 + code % 64)
+end
+
+-- Base rejects invalid UTF-8 and the JSON encoder emits raw control bytes, so
+-- either would fail the whole update. Treat non-UTF-8 text as CP1252/Latin-1.
+local function cleanText(value)
+	value = string.gsub(tostring(value or ""), "[%z\1-\31]", " ")
+	if validUtf8(value) then return value end
+	return (string.gsub(value, "[\128-\255]", function(c)
+		local byte = string.byte(c)
+		return utf8Char(CP1252[byte] or byte)
+	end))
+end
+
 local function metadataText(value, maximum)
-	if type(value) ~= "string" or value == "" or #value >= maximum then return nil end
+	if type(value) ~= "string" then return nil end
+	value = cleanText(value)
+	if value == "" or #value >= maximum then return nil end
 	return value
+end
+
+local function hashText(value)
+	local hash = 5381
+	for i = 1, #value do hash = (hash * 33 + string.byte(value, i)) % 2147483647 end
+	return tostring(hash)
+end
+
+-- Base's id buffers are 192 bytes; an oversized id would fail every update.
+local function boundedId(id)
+	id = cleanText(id)
+	if #id < 192 then return id end
+	return "radio:id:" .. hashText(id)
 end
 
 -- Match Base's existing 256-byte text fields without cutting UTF-8 codepoints.
 local function bounded(value)
-    value=tostring(value or "")
+    value=cleanText(value)
     local length=255
     if #value<=length then return value end
     while length>0 do
@@ -51,19 +109,17 @@ end
 
 local function safeStationId(station)
 	local uuid = trim(station and station.stationuuid)
-	if uuid ~= "" then return "radio:" .. trim(station.source or "station") .. ":" .. uuid end
+	if uuid ~= "" then return boundedId("radio:" .. trim(station.source or "station") .. ":" .. uuid) end
 	local id = trim(station and station.id)
 	local name = trim(station and station.name)
 	if id ~= "" and (id ~= name or station.source == "radiobrowser" or station.source == "radiofeeds") then
-		return "radio:" .. id
+		return boundedId("radio:" .. id)
 	end
 	-- Legacy/custom stations should normally already have an id from Stations,
 	-- but use a bounded deterministic URL hash rather than credentials or name.
 	local url = tostring(station and (station.playlistUrl or station.url) or "")
 	url = string.gsub(url, "//[^/@]+@", "//")
-	local hash = 5381
-	for i = 1, #url do hash = (hash * 33 + string.byte(url, i)) % 2147483647 end
-	return "radio:url:" .. tostring(hash)
+	return "radio:url:" .. hashText(url)
 end
 
 local function stationName(station)
@@ -124,7 +180,7 @@ function Client:_snapshot()
 	local title, artist = StreamMetadata.parse(self.metadata)
 	if self.timedMetadata then title=self.timedMetadata.title; artist=self.timedMetadata.artist end
 	if station.episode then title=station.episodeTitle or station.name;artist=station.podcast or "" end
-	local artwork = self.trackArtwork or self.stationArtwork
+	local artwork = metadataText(self.trackArtwork or self.stationArtwork, 384)
 	local declaredCodec=station.codec
 	if station.provider then declaredCodec=station.declaredCodec end
     local declaredAudio
@@ -147,7 +203,7 @@ function Client:_snapshot()
 			language = metadataText(station.language, 96),
 			genre = metadataText(station.tags or station.genre, 256),
 			logo = metadataText(self.stationArtwork, 384),
-			stream_url = metadataText(station.url, 384),
+			stream_url = metadataText(UrlTransport.publicUrl(station.url), 384),
 			audio = declaredAudio,
 		},
 		track = {
@@ -157,7 +213,7 @@ function Client:_snapshot()
 			artist = bounded(artist or ""),
 			album = bounded(station.episode and (station.podcast or "") or self.timedMetadata and self.timedMetadata.album or ""),
             duration_ms=station.episode and station.duration_ms or nil,
-            content_type=station.episode and station.enclosureType or nil,
+            content_type=station.episode and metadataText(station.enclosureType,64) or nil,
 			artwork_url = artwork,
 			audio = observed, -- omit empty tables; the native API requires an object
 		},
@@ -350,6 +406,13 @@ function Client:_update()
 			end
 			self:_sync()
 		elseif status == 409 then self:_sessionLost()
+		elseif type(status) == "number" and status >= 400 and status < 500 and status ~= 408 and status ~= 429 then
+			-- Base rejected this snapshot's content; resending it unchanged cannot
+			-- succeed. The next metadata/state change publishes a new revision.
+			self:_log("warn", "update rejected HTTP ", tostring(status), " reason=", tostring(response and response.error or err or "unknown"))
+			self.retryIndex = 1
+			if revision > self.publishedRevision then self.publishedRevision = revision end
+			self:_sync()
 		else self:_scheduleRetry("update failed HTTP " .. tostring(status or err or "unavailable") .. " reason=" .. tostring(response and response.error or err or "unknown")) end
 	end)
 end
@@ -357,8 +420,9 @@ end
 function Client:_heartbeat()
 	local token = self.sessionId
 	self:_send("heartbeat", "POST", "/api/nowplaying/heartbeat", {session_id=token}, function(status, response, err)
-		if token ~= self.sessionId then return end
-		if status == 200 and response and response.success == true then self.retryIndex = 1
+		-- Changes made while this request was in flight are still unsent.
+		if token ~= self.sessionId then self:_sync(); return end
+		if status == 200 and response and response.success == true then self.retryIndex = 1; self:_sync()
 		elseif status == 409 then self:_sessionLost()
 		else self:_scheduleRetry("heartbeat failed HTTP " .. tostring(status or err or "unavailable")) end
 	end)
@@ -368,14 +432,16 @@ function Client:_release()
 	local token = self.sessionId
 	if not token then self.releaseRequested = false; return end
 	self:_send("release", "POST", "/api/nowplaying/release", {session_id=token}, function(status, response, err)
-		if token ~= self.sessionId then return end
+		if token ~= self.sessionId then self:_sync(); return end
 		if status == 200 and response and response.success == true then
 			self:_log("info", "released")
 			self.releaseRequested = false
 			self:_invalidateSession()
+			self:_sync()
 		elseif status == 409 then
 			self.releaseRequested = false
 			self:_invalidateSession()
+			self:_sync()
 		else self:_scheduleRetry("release failed HTTP " .. tostring(status or err or "unavailable")) end
 	end)
 end

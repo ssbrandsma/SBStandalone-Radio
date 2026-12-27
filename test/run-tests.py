@@ -100,7 +100,7 @@ def main():
     os.chdir(ROOT)
     tests = sorted((ROOT / "test").glob("*test.lua"))
     for test in tests:
-        lua = runtime(args.socket_url, modern=test.name in {"podcast-playback-test.lua", "standby-playback-test.lua", "standby-recovery-test.lua", "underrun-recovery-test.lua"})
+        lua = runtime(args.socket_url, modern=test.name in {"podcast-playback-test.lua", "standby-playback-test.lua", "standby-recovery-test.lua", "underrun-recovery-test.lua", "stream-player-review-test.lua"})
         if args.stock_playback and test.name == "underrun-recovery-test.lua":
             lua.globals()[b"underrun_stock_path"] = str(args.stock_playback.resolve()).replace("\\", "/").encode()
         lua.execute(test.read_bytes())

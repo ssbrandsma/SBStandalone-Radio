@@ -46,7 +46,7 @@ local stream=setmetatable({generation=0,stationGeneration=0,lastStation=station,
         self.desiredStation=value;self.playbackActive=true
         return true
     end}, {__index=StreamPlayer})
-local applet={streamPlayer=stream,lastStation=station,_ensureComponents=function() return true end,
+local applet={streamPlayer=stream,lastStation=station,_ensureComponents=function() return true end,_cancelPendingPlay=function() end,
     _playStation=function(_,value) stream:start(value) end}
 local registration=assert(appletSource:find("function enableStandaloneMode(self)",1,true))
 assert(loadstring(appletSource:sub(registration)))()

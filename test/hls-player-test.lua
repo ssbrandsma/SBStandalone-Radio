@@ -19,12 +19,20 @@ RequestHttp = function(sink, method, path, options)
         t_getRequestString=function() return method .. " " .. path:match("^[^?;#]*") end,
         t_getResponseStatus=function() return status.code, "test" end, status=status}
 end
+local probeSockets, closeTimers = {}, {}
 SocketHttp = function()
-    return {fetch=function(_, request)
+    local socket = {fetch=function(_, request)
         wire[#wire+1] = request:t_getRequestString()
         if request.status.err then request.sink(nil, request.status.err)
         else request.options.headersSink({["Content-Type"]=request.status.mime}) end
-    end}
+    end, close=function(self) self.closed=true end}
+    probeSockets[#probeSockets+1] = socket
+    return socket
+end
+Timer = function(delay, callback)
+    local timer = {delay=delay, callback=callback, start=function() end, stop=function() end}
+    closeTimers[#closeTimers+1] = timer
+    return timer
 end
 OpmlClient = {new=function() return {resolveStation=function(_, station, callback, force)
     assert(force)
@@ -70,6 +78,8 @@ resolution = {url="https://example.com/plain.mp3", id="ordinary", codec="mp3"}
 player:_resolveStreamRedirect({url="https://example.com/plain-list", id="ordinary"}, 1, function(station) selected=station end)
 assert(selected and selected.id == "ordinary" and not selected.hls)
 
+for _, timer in ipairs(closeTimers) do if timer.delay == 1 then timer.callback() end end
+for _, socket in ipairs(probeSockets) do assert(socket.closed, "probe socket left open") end
 local browser = read("applet/StandaloneRadio/RadioBrowser.lua")
 local functions = assert(browser:match("(local function compatible%b().-)local function sortByName"))
 local prefix = [[
