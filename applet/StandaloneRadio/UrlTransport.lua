@@ -372,15 +372,28 @@ function UrlTransport.fetch(url, options, callback)
 	local maxBytes, hops = options.maxBytes or 65536, options.redirects or 5
 	local finished, timer, socket, info, visited =
 		false, nil, nil, {}, { [url] = true }
-	--- Closes a socket if it has a close method, ignoring errors.
+	--- Closes a socket on the next event-loop turn, ignoring errors.
+	---
+	--- Stock SocketHttp keeps using its receive request after headersSink and
+	--- sink callbacks return, and close() clears it, so closing inside them
+	--- would break the stock read task.
 	---
 	---@param target table|nil SocketHttp to close.
 	---@param reason string Close reason passed to the socket.
 	local function closeSocket(target, reason)
-		if target and target.close then
+		if not (target and target.close) then
+			return
+		end
+		--- Closes the socket now, ignoring errors.
+		local function close()
 			pcall(function()
 				target:close(reason)
 			end)
+		end
+		if timerOk then
+			Timer(1, close, true):start()
+		else
+			close()
 		end
 	end
 	--- Completes the fetch once: stops the timer and calls callback.
