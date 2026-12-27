@@ -167,8 +167,13 @@ function UrlTransport.fetch(url, options, callback)
 	local timerOk, Timer = pcall(require, "jive.ui.Timer")
 	local maxBytes, hops = options.maxBytes or 65536, options.redirects or 5
 	local finished, timer, socket, info, visited = false, nil, nil, {}, { [url]=true }
+	-- Close after the current callback returns: stock SocketHttp keeps using
+	-- its receive request after headersSink and sink callbacks, and close()
+	-- clears it, so closing inside them breaks the stock read task.
 	local function closeSocket(target, reason)
-		if target and target.close then pcall(function() target:close(reason) end) end
+		if not (target and target.close) then return end
+		local function close() pcall(function() target:close(reason) end) end
+		if timerOk then Timer(1, close, true):start() else close() end
 	end
 	local function finish(body, err)
 		if finished then return end

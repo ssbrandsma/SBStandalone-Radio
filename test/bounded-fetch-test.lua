@@ -79,6 +79,9 @@ assert(calls == 1 and result == nil and socket.closed and socket.delivered <= 51
 http.routes["big.test:80/declared"] = { headers={ ["Content-Length"]=tostring(600 * 1024) }, chunks={ "x" } }
 calls, result = download("http://big.test/declared")
 assert(calls == 1 and result == nil and http.sockets[#http.sockets].closed)
+-- The socket must not be closed inside headersSink or a body sink: stock
+-- SocketHttp keeps using its receive request after they return.
+assert(#http.taskErrors == 0, "stock read task broke: " .. tostring(http.taskErrors[1]))
 
 -- HTTP errors complete once; proxied failures trigger a health re-check.
 http.routes["127.0.0.1:8765/https/x.test/missing.png"] = { status=404, chunks={ "a", "b" } }
@@ -90,6 +93,7 @@ http.routes["slow.test:80/logo"] = { hold=true }
 calls, result = download("http://slow.test/logo")
 assert(calls == 0)
 http.fire(30000)
+http.fire(1) -- sockets are closed on the next event-loop turn
 assert(http.sockets[#http.sockets].closed)
 http.sockets[#http.sockets].request.sink(nil, "late")
 print("Bounded logo fetch: empty 200, redirects, loops, size cap, errors and deadline passed")
@@ -143,5 +147,7 @@ http.routes[base .. "Three/C/cover"] = { hold=true }
 track:lookup(station, "C - Three", 1)
 local third = http.sockets[#http.sockets]
 track:reset(station)
+http.fire(1)
 assert(third.closed and #found == 1)
+assert(#http.taskErrors == 0, "stock read task broke: " .. tostring(http.taskErrors[1]))
 print("Track artwork lookups are bounded and superseded lookups are closed")
