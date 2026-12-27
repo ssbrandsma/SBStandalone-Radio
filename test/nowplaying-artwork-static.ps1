@@ -3,13 +3,13 @@ $applet = Get-Content -Raw (Join-Path $PSScriptRoot '..\applet\StandaloneRadio\S
 $track = Get-Content -Raw (Join-Path $PSScriptRoot '..\applet\StandaloneRadio\TrackArtwork.lua')
 $client = Get-Content -Raw (Join-Path $PSScriptRoot '..\applet\StandaloneRadio\StandaloneBaseNowPlaying.lua')
 
-if ($track -notmatch 'onArtworkUrl\(station, streamTitle, picture, stationGeneration\)') {
+if ($track -notmatch 'onArtworkUrl\(\s*station,\s*streamTitle,\s*picture,\s*stationGeneration\s*\)') {
 	throw 'TrackArtwork does not expose its discovered original URL with stale-check context'
 }
 if ($track -match 'nowPlaying|_downloadPicture|standalone-radio-track-') {
 	throw 'TrackArtwork still contains the removed legacy artwork sink'
 }
-if ($applet -notmatch 'updateTrackArtwork\(url, station, stationGeneration, streamTitle\)') {
+if ($applet -notmatch 'updateTrackArtwork\(\s*url,\s*station,\s*stationGeneration,\s*streamTitle\s*\)') {
 	throw 'Applet does not forward discovered artwork to the Now Playing client'
 }
 if ($client -notmatch 'artwork_url\s*=\s*artwork') {

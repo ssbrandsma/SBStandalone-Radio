@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Lua tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # Lupa embeds Lua 5.1 and 5.4; Expat comes with Python. LuaSocket's
+      # pure-Lua URL module is vendored under test/vendor.
+      - name: Install lupa
+        run: python -m pip install lupa==2.4
+      - name: Run tests
+        run: python test/run-tests.py
+
+  static-checks:
+    name: PowerShell static checks
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run test/*.ps1
+        shell: pwsh
+        run: |
+          $failed = 0
+          foreach ($script in Get-ChildItem test/*.ps1) {
+            & powershell -NoProfile -ExecutionPolicy Bypass -File $script.FullName
+            if ($LASTEXITCODE -ne 0) { Write-Host "FAILED: $($script.Name)"; $failed++ }
+          }
+          exit $failed
+
+  style:
+    name: Lua style and documentation
+    runs-on: ubuntu-24.04
+    env:
+      STYLUA_VERSION: "2.0.2"
+      STYLUA_SHA256: ee9f8f9ba7c19079809d017a5d3f265a9575d1313c0fd24562cbabb99ed26f4f
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install StyLua
+        run: |
+          curl -fsSL -o stylua.zip "https://github.com/JohnnyMorganz/StyLua/releases/download/v${STYLUA_VERSION}/stylua-linux-x86_64.zip"
+          echo "${STYLUA_SHA256}  stylua.zip" | sha256sum -c -
+          unzip -q stylua.zip -d "$RUNNER_TEMP/stylua"
+          echo "$RUNNER_TEMP/stylua" >> "$GITHUB_PATH"
+          rm stylua.zip
+      - name: Formatting (StyLua)
+        run: sh scripts/format-lua.sh --check
+      - name: Function documentation (LuaLS annotations)
+        run: python3 scripts/check-lua-docs.py

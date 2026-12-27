@@ -1,79 +1,220 @@
 -- Exercise real hook installation and Jive's volume/power refresh ordering.
-local f=assert(io.open('applet/StandaloneRadio/StreamPlayer.lua'))
-local source=f:read('*a');f:close()
-local hooks=assert(source:match('(function StreamPlayer:_installHooks%b().-)function StreamPlayer:_begin'))
-StreamPlayer={}
+local f = assert(io.open("applet/StandaloneRadio/StreamPlayer.lua"))
+local source = f:read("*a")
+f:close()
+local hooks = assert(
+	source:match(
+		"(function StreamPlayer:_installHooks%b().-)function StreamPlayer:_begin"
+	)
+)
+StreamPlayer = {}
 assert(loadstring(hooks))()
-local ticks,power,calls=0,'on',0
-Framework={getTicks=function() return ticks end}
-jiveMain={getSoftPowerState=function() return power end}
-package.preload['applets.StandaloneBase.ServerMigration']=function() return {LOCAL_UUID='base'} end
-local base={id='base',getIpPort=function() return '127.0.0.1',9000 end}
-local remote={id='other',getIpPort=function() return '192.168.1.10',9000 end}
-local server=base
-local playback={_streamHttpHeaders=function() end,_streamDisconnect=function() end,
-    slimproto={send=function() end}}
-playback.sequenceNumber=0
-local volume=28
-local pending={}
-local player={playback=playback,getSlimServer=function() return server end,
-    getVolume=function() return volume end,getCurrentSequenceNumber=function() return playback.sequenceNumber end,
-    refreshLocallyMaintainedParameters=function()
-        calls=calls+1
-        pending[#pending+1]=playback.sequenceNumber -- volume snapshot precedes sequenced power update
-        playback.sequenceNumber=playback.sequenceNumber+1
-        pending[#pending+1]=playback.sequenceNumber
-    end}
-Player={getLocalPlayer=function() return player end}
-appletManager={loadApplet=function() return nil end}
-local records={}
-local owner={epoch=1,canStart=function() return true end}
-local stream=setmetatable({ownership=owner,ownershipHooks={record=function(_,target,key,original)
-    records[#records+1]={target=target,key=key,original=original};return true
-end},log={info=function() end}}, {__index=StreamPlayer})
-local original=player.refreshLocallyMaintainedParameters
+local ticks, power, calls = 0, "on", 0
+Framework = {
+	--- Fake Framework:getTicks returning the controllable tick counter.
+	---@return number ticks Current value of ticks.
+	getTicks = function()
+		return ticks
+	end,
+}
+jiveMain = {
+	--- Fake jiveMain:getSoftPowerState returning the controllable power state.
+	---@return string power "on" or "off".
+	getSoftPowerState = function()
+		return power
+	end,
+}
+--- Module loader for a stub ServerMigration exposing the Base UUID.
+---@return table ServerMigration Stub with LOCAL_UUID = "base".
+package.preload["applets.StandaloneBase.ServerMigration"] = function()
+	return { LOCAL_UUID = "base" }
+end
+local base = {
+	id = "base",
+	--- Returns the local Base server address.
+	---@return string ip "127.0.0.1".
+	---@return integer port 9000.
+	getIpPort = function()
+		return "127.0.0.1", 9000
+	end,
+}
+local remote = {
+	id = "other",
+	--- Returns an external LMS address.
+	---@return string ip "192.168.1.10".
+	---@return integer port 9000.
+	getIpPort = function()
+		return "192.168.1.10", 9000
+	end,
+}
+local server = base
+local playback = {
+	--- No-op stand-in for Playback:_streamHttpHeaders, wrapped by the hooks.
+	_streamHttpHeaders = function() end,
+	--- No-op stand-in for Playback:_streamDisconnect, wrapped by the hooks.
+	_streamDisconnect = function() end,
+	slimproto = { send = function() end },
+}
+playback.sequenceNumber = 0
+local volume = 28
+local pending = {}
+local player = {
+	playback = playback,
+	--- Returns the server the fake player is connected to.
+	---@return table server base or remote.
+	getSlimServer = function()
+		return server
+	end,
+	--- Returns the controllable player volume.
+	---@return integer volume Current value of volume.
+	getVolume = function()
+		return volume
+	end,
+	--- Returns the playback sequence number.
+	---@return integer seq Current playback.sequenceNumber.
+	getCurrentSequenceNumber = function()
+		return playback.sequenceNumber
+	end,
+	--- Original refreshLocallyMaintainedParameters that the hook wraps.
+	---
+	--- Counts calls and queues a volume snapshot at the current sequence number
+	--- followed by a sequenced power update, which the test later delivers.
+	refreshLocallyMaintainedParameters = function()
+		calls = calls + 1
+		pending[#pending + 1] = playback.sequenceNumber -- volume snapshot precedes sequenced power update
+		playback.sequenceNumber = playback.sequenceNumber + 1
+		pending[#pending + 1] = playback.sequenceNumber
+	end,
+}
+Player = {
+	--- Fake Player.getLocalPlayer returning the fake player.
+	---@return table player Fake local player.
+	getLocalPlayer = function()
+		return player
+	end,
+}
+appletManager = {
+	--- Fake appletManager:loadApplet that finds no applet.
+	---@return nil applet Always nil.
+	loadApplet = function()
+		return nil
+	end,
+}
+local records = {}
+local owner = {
+	epoch = 1,
+	--- Ownership stub that always allows starting.
+	---@return boolean allowed Always true.
+	canStart = function()
+		return true
+	end,
+}
+local stream = setmetatable({
+	ownership = owner,
+	ownershipHooks = {
+		--- Records a hooked field so the test can restore the original later.
+		---@param _ table Hook registry (unused).
+		---@param target table Object whose field was replaced.
+		---@param key string Field name.
+		---@param original function Original field value.
+		---@return boolean ok Always true.
+		record = function(_, target, key, original)
+			records[#records + 1] =
+				{ target = target, key = key, original = original }
+			return true
+		end,
+	},
+	log = { info = function() end },
+}, { __index = StreamPlayer })
+local original = player.refreshLocallyMaintainedParameters
 stream:_installHooks(playback)
-local wrapped=player.refreshLocallyMaintainedParameters
+local wrapped = player.refreshLocallyMaintainedParameters
 stream:_installHooks(playback)
-assert(player.refreshLocallyMaintainedParameters==wrapped)
+assert(player.refreshLocallyMaintainedParameters == wrapped)
 player:refreshLocallyMaintainedParameters()
 -- Deliver every queued snapshot, including snapshots generated by refresh itself.
-local delivered=0
-while #pending>0 do
-    delivered=delivered+1;assert(delivered<10,'Stale snapshots must converge, not amplify')
-    local received=table.remove(pending,1)
-    if received~=playback.sequenceNumber then player:refreshLocallyMaintainedParameters() end
+local delivered = 0
+while #pending > 0 do
+	delivered = delivered + 1
+	assert(delivered < 10, "Stale snapshots must converge, not amplify")
+	local received = table.remove(pending, 1)
+	if received ~= playback.sequenceNumber then
+		player:refreshLocallyMaintainedParameters()
+	end
 end
-assert(calls==1 and playback.sequenceNumber==1)
-for _=1,100 do player:refreshLocallyMaintainedParameters() end
-assert(calls==1,'Unchanged state must not flood the Base request queue')
-volume=29;player:refreshLocallyMaintainedParameters();assert(calls==2)
-power='off';player:refreshLocallyMaintainedParameters();assert(calls==3)
-playback.sequenceNumber=playback.sequenceNumber+1;player:refreshLocallyMaintainedParameters();assert(calls==4)
-ticks=2000;player:refreshLocallyMaintainedParameters();assert(calls==5,'Lost updates may retry')
-server=remote
-player:refreshLocallyMaintainedParameters();player:refreshLocallyMaintainedParameters()
-assert(calls==7,'External LMS behavior must remain unchanged')
-server=base;player:refreshLocallyMaintainedParameters();assert(calls==8)
-local restored=false
-for _,r in ipairs(records) do
-    if r.key=='refreshLocallyMaintainedParameters' then
-        assert(r.original==original);r.target[r.key]=r.original;restored=true
-    end
+assert(calls == 1 and playback.sequenceNumber == 1)
+for _ = 1, 100 do
+	player:refreshLocallyMaintainedParameters()
 end
-assert(restored and player.refreshLocallyMaintainedParameters==original)
-print('Local Base parameter feedback converges; real changes, retries and external servers pass through')
-
-server=base;player.refreshLocallyMaintainedParameters=wrapped
-player.state={seq_no=4000};playback.sequenceNumber=0
+assert(calls == 1, "Unchanged state must not flood the Base request queue")
+volume = 29
 player:refreshLocallyMaintainedParameters()
-assert(playback.sequenceNumber==4001,'A restarted firmware counter must catch up with the surviving Base')
+assert(calls == 2)
+power = "off"
+player:refreshLocallyMaintainedParameters()
+assert(calls == 3)
+playback.sequenceNumber = playback.sequenceNumber + 1
+player:refreshLocallyMaintainedParameters()
+assert(calls == 4)
+ticks = 2000
+player:refreshLocallyMaintainedParameters()
+assert(calls == 5, "Lost updates may retry")
+server = remote
+player:refreshLocallyMaintainedParameters()
+player:refreshLocallyMaintainedParameters()
+assert(calls == 7, "External LMS behavior must remain unchanged")
+server = base
+player:refreshLocallyMaintainedParameters()
+assert(calls == 8)
+local restored = false
+for _, r in ipairs(records) do
+	if r.key == "refreshLocallyMaintainedParameters" then
+		assert(r.original == original)
+		r.target[r.key] = r.original
+		restored = true
+	end
+end
+assert(restored and player.refreshLocallyMaintainedParameters == original)
+print(
+	"Local Base parameter feedback converges; real changes, retries and external servers pass through"
+)
+
+server = base
+player.refreshLocallyMaintainedParameters = wrapped
+player.state = { seq_no = 4000 }
+playback.sequenceNumber = 0
+player:refreshLocallyMaintainedParameters()
+assert(
+	playback.sequenceNumber == 4001,
+	"A restarted firmware counter must catch up with the surviving Base"
+)
 
 -- An idle Radio still arms the compatibility hook when LocalPlayer appears.
-local watchdog=assert(source:match('(function StreamPlayer:_watchdogTick%b().-)function StreamPlayer:_cancelReconnect'))
+local watchdog = assert(
+	source:match(
+		"(function StreamPlayer:_watchdogTick%b().-)function StreamPlayer:_cancelReconnect"
+	)
+)
 assert(loadstring(watchdog))()
-local installed=0
-local idle=setmetatable({_installHooks=function(_,value) assert(value==playback);installed=installed+1 end,
-    _standbyFence=function() return false end,_resetWatchdog=function() end}, {__index=StreamPlayer})
+local installed = 0
+local idle = setmetatable({
+	--- Counts hook installations and checks the LocalPlayer playback is passed.
+	---@param _ table Player under test (unused).
+	---@param value table Playback object to hook.
+	_installHooks = function(_, value)
+		assert(value == playback)
+		installed = installed + 1
+	end,
+	--- Reports that no standby fence is active.
+	---@return boolean fenced Always false.
+	_standbyFence = function()
+		return false
+	end,
+	--- No-op watchdog reset.
+	_resetWatchdog = function() end,
+}, { __index = StreamPlayer })
 idle:_watchdogTick()
-assert(installed==1,'Idle startup must install parameter synchronization before a station is played')
+assert(
+	installed == 1,
+	"Idle startup must install parameter synchronization before a station is played"
+)
